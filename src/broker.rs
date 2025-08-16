@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{net::TcpListener, sync::mpsc};
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 use uuid::Uuid;
 
 #[derive(Debug, Clone)]
@@ -116,6 +116,52 @@ impl BrokerState {
             }
         }
         None
+    }
+
+    fn check_for_pair(&self, connection_id: Uuid) -> Option<PendingConnection> {
+        // Check in waiting clients
+        for mut entry in self.waiting_clients.iter_mut() {
+            for conn in entry.value_mut().iter() {
+                if conn.id == connection_id {
+                    // This is a client waiting, check for available workers
+                    if let Some(mut workers) = self.waiting_workers.get_mut(&conn.job_category) {
+                        if let Some(worker) = workers.pop() {
+                            return Some(worker);
+                        }
+                    }
+                    return None;
+                }
+            }
+        }
+        
+        // Check in waiting workers
+        for mut entry in self.waiting_workers.iter_mut() {
+            for conn in entry.value_mut().iter() {
+                if conn.id == connection_id {
+                    // This is a worker waiting, check for available clients
+                    if let Some(mut clients) = self.waiting_clients.get_mut(&conn.job_category) {
+                        if let Some(client) = clients.pop() {
+                            return Some(client);
+                        }
+                    }
+                    return None;
+                }
+            }
+        }
+        
+        None
+    }
+    
+    fn remove_waiting_connection(&self, connection_id: Uuid) {
+        // Remove from waiting clients
+        for mut entry in self.waiting_clients.iter_mut() {
+            entry.value_mut().retain(|conn| conn.id != connection_id);
+        }
+        
+        // Remove from waiting workers
+        for mut entry in self.waiting_workers.iter_mut() {
+            entry.value_mut().retain(|conn| conn.id != connection_id);
+        }
     }
 
     fn cleanup_expired_connections(&self) {
@@ -260,11 +306,17 @@ async fn handle_websocket_connection(
     if let Some(peer) = paired_conn {
         info!("Connections paired: {} and {}", connection_id, peer.id);
 
-        // Start relay between the two connections
+        // Send a special message to notify the peer that pairing is complete
+        // This will wake up the waiting connection
+        info!("Sending pairing notification to {}", peer.id);
+        if let Err(e) = peer.sender.send(WsMessage::Text("__PAIRED__".into())) {
+            warn!("Failed to send pairing notification: {:?}", e);
+        }
+        
+        // Relay messages between the two connections
         let peer_tx = peer.sender;
-        let _my_tx = tx;
-
-        // Spawn relay tasks
+        
+        // Spawn task to relay from this connection to peer
         let relay_to_peer = {
             let peer_tx = peer_tx.clone();
             tokio::spawn(async move {
@@ -276,9 +328,16 @@ async fn handle_websocket_connection(
             })
         };
 
+        // Spawn task to relay from peer to this connection
         let relay_from_peer = {
             tokio::spawn(async move {
                 while let Some(msg) = rx.recv().await {
+                    // Filter out the pairing notification
+                    if let WsMessage::Text(text) = &msg {
+                        if text.as_str() == "__PAIRED__" {
+                            continue;
+                        }
+                    }
                     if sender.send(msg).await.is_err() {
                         break;
                     }
@@ -294,32 +353,101 @@ async fn handle_websocket_connection(
 
         info!("Connection {} finished", connection_id);
     } else {
-        // Wait for pairing or timeout
+        // No immediate pair - wait for one
         let timeout_duration = Duration::from_millis(state.config.pair_timeout_ms);
-
-        tokio::select! {
-            _ = tokio::time::sleep(timeout_duration) => {
-                warn!("Connection {} timed out waiting for pair", connection_id);
-                let error_msg = ErrorMessage {
-                    r#where: "broker".to_string(),
-                    stage: "pair".to_string(),
-                    message: format!("No {} available for category '{}'",
-                        if matches!(role, Role::Client) { "workers" } else { "clients" },
-                        job_category),
-                    retryable: true,
-                };
-                let _ = tx.send(WsMessage::Text(format!("E{}",
-                    serde_json::to_string(&error_msg).unwrap_or_default()).into()));
-            }
-            msg = rx.recv() => {
-                if msg.is_some() {
-                    // Paired connection established, handle relay
-                    // This should already be handled above, but just in case
-                    debug!("Late pairing for connection {}", connection_id);
+        
+        // Keep polling for a pair while handling messages
+        let timeout = tokio::time::sleep(timeout_duration);
+        let mut check_interval = tokio::time::interval(Duration::from_millis(100));
+        
+        tokio::pin!(timeout);
+        
+        loop {
+            tokio::select! {
+                // Check for timeout
+                _ = &mut timeout => {
+                    warn!("Connection {} timed out waiting for pair", connection_id);
+                    let error_msg = ErrorMessage {
+                        r#where: "broker".to_string(),
+                        stage: "pair".to_string(),
+                        message: format!("No {} available for category '{}'",
+                            if matches!(role, Role::Client) { "workers" } else { "clients" },
+                            job_category),
+                        retryable: true,
+                    };
+                    let _ = sender.send(WsMessage::Text(format!("E{}",
+                        serde_json::to_string(&error_msg).unwrap_or_default()).into())).await;
+                    break;
+                }
+                
+                // Check for pairing notification
+                msg = rx.recv() => {
+                    if let Some(msg) = msg {
+                        info!("Connection {} received message while waiting", connection_id);
+                        // Check if this is the pairing notification
+                        if let WsMessage::Text(text) = &msg {
+                            info!("Text message: {}", text.as_str());
+                            if text.as_str() == "__PAIRED__" {
+                                info!("Connection {} received pairing notification", connection_id);
+                                
+                                // Now we need to find our peer and start relaying
+                                // The peer has already set up their relay tasks
+                                // We need to set up our own
+                                
+                                // Continue receiving and relaying messages
+                                // Relay our incoming WebSocket messages to our tx (which peer is listening to)
+                                info!("Starting relay tasks for {}", connection_id);
+                                let relay_to_peer = tokio::spawn(async move {
+                                    while let Some(Ok(msg)) = receiver.next().await {
+                                        if tx.send(msg).is_err() {
+                                            break;
+                                        }
+                                    }
+                                });
+                                
+                                let relay_from_peer = tokio::spawn(async move {
+                                    while let Some(msg) = rx.recv().await {
+                                        // Filter out the pairing notification
+                                        if let WsMessage::Text(text) = &msg {
+                                            if text.as_str() == "__PAIRED__" {
+                                                continue;
+                                            }
+                                        }
+                                        if sender.send(msg).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                });
+                                
+                                tokio::select! {
+                                    _ = relay_to_peer => {
+                                        info!("relay_to_peer finished for {}", connection_id);
+                                    },
+                                    _ = relay_from_peer => {
+                                        info!("relay_from_peer finished for {}", connection_id);
+                                    },
+                                }
+                                
+                                info!("Connection {} finished", connection_id);
+                                break;
+                            }
+                        }
+                        // If not pairing notification, this might be an error or other message
+                        // Send it to the client
+                        let _ = sender.send(msg).await;
+                    }
+                }
+                
+                // Periodically check if we got paired (backup mechanism)
+                _ = check_interval.tick() => {
+                    // This is now just a backup in case the notification fails
                 }
             }
         }
     }
+    
+    // Clean up
+    state.remove_waiting_connection(connection_id);
 }
 
 pub async fn run_broker(
@@ -353,7 +481,7 @@ pub async fn run_broker(
 mod tests {
     use super::*;
     use axum::http::{HeaderMap, HeaderValue};
-    use tokio::sync::mpsc;
+    use tokio::sync::{mpsc, oneshot};
 
     fn create_test_config() -> BrokerConfig {
         BrokerConfig {

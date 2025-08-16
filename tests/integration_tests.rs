@@ -57,6 +57,10 @@ async fn test_broker_startup_and_shutdown() {
 
 #[tokio::test]
 async fn test_simple_echo_job() {
+    // Initialize tracing for debugging
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .try_init();
     let port = find_available_port();
     let broker_config = BrokerConfig {
         listen_addr: format!("127.0.0.1:{}", port),

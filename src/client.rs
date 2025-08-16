@@ -50,7 +50,7 @@ pub async fn run_client(
         .append_pair("job_category", &config.job_category)
         .append_pair("version", "0");
 
-    // Create request with authorization header  
+    // Create request with authorization header
     let host = url.host_str().unwrap_or("localhost");
     let port = url.port().unwrap_or(8080);
     let request = tokio_tungstenite::tungstenite::http::Request::builder()
@@ -162,6 +162,7 @@ pub async fn run_client(
                         io::stderr().flush()?;
                     }
                     Ok(Message::Control(ControlMessage::Exit(exit_msg))) => {
+                        debug!("Received exit message: {:?}", exit_msg);
                         match exit_msg {
                             ExitMessage::Exited { code } => {
                                 info!("Process exited with code: {}", code);
@@ -213,7 +214,7 @@ pub async fn run_interactive_client(
         .append_pair("job_category", &config.job_category)
         .append_pair("version", "0");
 
-    // Create request with authorization header  
+    // Create request with authorization header
     let host = url.host_str().unwrap_or("localhost");
     let port = url.port().unwrap_or(8080);
     let request = tokio_tungstenite::tungstenite::http::Request::builder()

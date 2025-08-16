@@ -29,7 +29,6 @@ async fn wait_for_service(port: u16, max_attempts: u32) -> bool {
     false
 }
 
-
 #[tokio::test]
 async fn test_broker_startup_and_shutdown() {
     let port = find_available_port();
@@ -45,7 +44,7 @@ async fn test_broker_startup_and_shutdown() {
 
     // Wait for broker to start
     assert!(wait_for_service(port, 50).await, "Broker failed to start");
-    
+
     // Give broker additional time to fully initialize WebSocket handlers
     tokio::time::sleep(Duration::from_millis(200)).await;
 
@@ -74,10 +73,10 @@ async fn test_simple_echo_job() {
 
     // Wait for broker to start
     assert!(wait_for_service(port, 50).await, "Broker failed to start");
-    
+
     // Give broker additional time to fully initialize WebSocket handlers
     tokio::time::sleep(Duration::from_millis(200)).await;
-    
+
     // Give broker additional time to fully initialize WebSocket handlers
     tokio::time::sleep(Duration::from_millis(200)).await;
 
@@ -133,6 +132,10 @@ async fn test_simple_echo_job() {
 
 #[tokio::test]
 async fn test_job_with_stdin_data() {
+    // Initialize tracing for debugging
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .try_init();
     let port = find_available_port();
     let broker_config = BrokerConfig {
         listen_addr: format!("127.0.0.1:{}", port),
@@ -145,7 +148,7 @@ async fn test_job_with_stdin_data() {
     let broker_task = tokio::spawn(async move { run_broker(broker_config).await });
 
     assert!(wait_for_service(port, 50).await, "Broker failed to start");
-    
+
     // Give broker additional time to fully initialize WebSocket handlers
     tokio::time::sleep(Duration::from_millis(200)).await;
 
@@ -211,7 +214,7 @@ async fn test_job_with_environment_variables() {
     let broker_task = tokio::spawn(async move { run_broker(broker_config).await });
 
     assert!(wait_for_service(port, 50).await, "Broker failed to start");
-    
+
     // Give broker additional time to fully initialize WebSocket handlers
     tokio::time::sleep(Duration::from_millis(200)).await;
 
@@ -284,7 +287,7 @@ async fn test_job_with_working_directory() {
     let broker_task = tokio::spawn(async move { run_broker(broker_config).await });
 
     assert!(wait_for_service(port, 50).await, "Broker failed to start");
-    
+
     // Give broker additional time to fully initialize WebSocket handlers
     tokio::time::sleep(Duration::from_millis(200)).await;
 
@@ -350,7 +353,7 @@ async fn test_failing_command() {
     let broker_task = tokio::spawn(async move { run_broker(broker_config).await });
 
     assert!(wait_for_service(port, 50).await, "Broker failed to start");
-    
+
     // Give broker additional time to fully initialize WebSocket handlers
     tokio::time::sleep(Duration::from_millis(200)).await;
 
@@ -416,7 +419,7 @@ async fn test_client_worker_different_categories_no_pairing() {
     let broker_task = tokio::spawn(async move { run_broker(broker_config).await });
 
     assert!(wait_for_service(port, 50).await, "Broker failed to start");
-    
+
     // Give broker additional time to fully initialize WebSocket handlers
     tokio::time::sleep(Duration::from_millis(200)).await;
 
@@ -490,7 +493,7 @@ async fn test_invalid_authentication() {
     let broker_task = tokio::spawn(async move { run_broker(broker_config).await });
 
     assert!(wait_for_service(port, 50).await, "Broker failed to start");
-    
+
     // Give broker additional time to fully initialize WebSocket handlers
     tokio::time::sleep(Duration::from_millis(200)).await;
 

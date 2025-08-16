@@ -7,7 +7,6 @@ use std::process::Stdio;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
-    sync::mpsc,
     time::Duration,
 };
 use tokio_tungstenite::{connect_async, tungstenite::Message as WsMessage};
@@ -102,86 +101,10 @@ async fn connect_and_handle(
                     Ok(Message::Control(ControlMessage::Spawn(spawn_msg))) => {
                         info!("Received spawn request: {:?}", spawn_msg.argv);
 
-                        // Create channels for stdin and terminate coordination
-                        let (stdin_tx, stdin_rx) = mpsc::unbounded_channel::<Vec<u8>>();
-                        let (terminate_tx, terminate_rx) = mpsc::unbounded_channel::<String>();
-                        let stdin_closed = false;
-
-                        // Create channel for WebSocket messages from spawn task
-                        let (ws_msg_tx, mut ws_msg_rx) = mpsc::unbounded_channel::<WsMessage>();
-
-                        // Spawn the process handling task
-                        let mut spawn_task = tokio::spawn(async move {
-                            handle_spawn_request(spawn_msg, ws_msg_tx, stdin_rx, terminate_rx).await
-                        });
-
-                        // Continue message loop to handle stdin/terminate messages and forward output
-                        let mut task_completed = false;
-                        loop {
-                            if task_completed {
-                                break;
-                            }
-
-                            tokio::select! {
-                                // Handle incoming WebSocket messages (stdin/terminate)
-                                msg_result = ws_receiver.next() => {
-                                    if let Some(msg_result) = msg_result {
-                                        match msg_result {
-                                            Ok(ws_msg) => {
-                                                match Message::from_ws_message(ws_msg) {
-                                                    Ok(Message::Data(DataMessage::Stdin(data))) => {
-                                                        debug!("Forwarding stdin data: {} bytes", data.len());
-                                                        if !stdin_closed {
-                                                            let _ = stdin_tx.send(data);
-                                                        }
-                                                    }
-                                                    Ok(Message::Control(ControlMessage::StdinEof)) => {
-                                                        debug!("Forwarding stdin EOF");
-                                                        // stdin_tx will be dropped when we break from the loop
-                                                        break;
-                                                    }
-                                                    Ok(Message::Control(ControlMessage::Terminate(term_msg))) => {
-                                                        info!("Forwarding terminate request: {}", term_msg.signal);
-                                                        let _ = terminate_tx.send(term_msg.signal);
-                                                    }
-                                                    Ok(msg) => {
-                                                        debug!("Ignoring message during spawn: {:?}", msg);
-                                                    }
-                                                    Err(e) => {
-                                                        warn!("Failed to parse message during spawn: {}", e);
-                                                    }
-                                                }
-                                            }
-                                            Err(e) => {
-                                                error!("WebSocket error during spawn: {}", e);
-                                                break;
-                                            }
-                                        }
-                                    } else {
-                                        break;
-                                    }
-                                }
-
-                                // Forward messages from spawn task to WebSocket
-                                msg = ws_msg_rx.recv() => {
-                                    if let Some(ws_msg) = msg {
-                                        if let Err(e) = ws_sender.send(ws_msg).await {
-                                            error!("Failed to send WebSocket message: {}", e);
-                                            break;
-                                        }
-                                    }
-                                }
-
-                                // Check if spawn task completed
-                                _ = &mut spawn_task => {
-                                    task_completed = true;
-                                }
-                            }
-                        }
-
-                        // Wait for spawn task to complete
-                        if let Err(e) = spawn_task.await {
-                            error!("Spawn task failed: {}", e);
+                        // Handle the spawn request directly in this function
+                        if let Err(e) =
+                            handle_spawn_request(spawn_msg, &mut ws_sender, &mut ws_receiver).await
+                        {
                             error!("Failed to handle spawn request: {}", e);
 
                             let error_msg = ControlMessage::Error(ErrorMessage {
@@ -228,9 +151,17 @@ async fn connect_and_handle(
 
 async fn handle_spawn_request(
     spawn_msg: SpawnMessage,
-    ws_sender: mpsc::UnboundedSender<WsMessage>,
-    mut stdin_rx: mpsc::UnboundedReceiver<Vec<u8>>,
-    mut terminate_rx: mpsc::UnboundedReceiver<String>,
+    ws_sender: &mut futures_util::stream::SplitSink<
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        WsMessage,
+    >,
+    ws_receiver: &mut futures_util::stream::SplitStream<
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+    >,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if spawn_msg.argv.is_empty() {
         return Err("Empty argv".into());
@@ -261,73 +192,133 @@ async fn handle_spawn_request(
     info!("Spawned process: {} {:?}", program, args);
 
     // Get handles to stdin/stdout/stderr
-    let child_stdin = child.stdin.take().unwrap();
+    let mut child_stdin = Some(child.stdin.take().unwrap());
     let mut child_stdout = child.stdout.take().unwrap();
     let mut child_stderr = child.stderr.take().unwrap();
 
-    // stdin_rx and terminate_rx are passed as parameters
+    let mut stdout_buffer = vec![0u8; 8192];
+    let mut stderr_buffer = vec![0u8; 8192];
 
-    // Spawn task to handle stdout
-    let ws_sender_stdout = ws_sender.clone();
-    let stdout_task = tokio::spawn(async move {
-        let mut buffer = vec![0u8; 8192];
-        loop {
-            match child_stdout.read(&mut buffer).await {
-                Ok(0) => break, // EOF
-                Ok(n) => {
-                    let data_msg = DataMessage::Stdout(buffer[..n].to_vec());
-                    if ws_sender_stdout.send(data_msg.to_ws_message()).is_err() {
-                        break;
-                    }
-                }
-                Err(e) => {
-                    error!("Failed to read stdout: {}", e);
-                    break;
-                }
-            }
-        }
-    });
-
-    // Spawn task to handle stderr
-    let ws_sender_stderr = ws_sender.clone();
-    let stderr_task = tokio::spawn(async move {
-        let mut buffer = vec![0u8; 8192];
-        loop {
-            match child_stderr.read(&mut buffer).await {
-                Ok(0) => break, // EOF
-                Ok(n) => {
-                    let data_msg = DataMessage::Stderr(buffer[..n].to_vec());
-                    if ws_sender_stderr.send(data_msg.to_ws_message()).is_err() {
-                        break;
-                    }
-                }
-                Err(e) => {
-                    error!("Failed to read stderr: {}", e);
-                    break;
-                }
-            }
-        }
-    });
-
-    // Spawn task to handle stdin
-    let stdin_task = tokio::spawn(async move {
-        let mut child_stdin = child_stdin;
-        while let Some(data) = stdin_rx.recv().await {
-            if let Err(e) = child_stdin.write_all(&data).await {
-                error!("Failed to write to stdin: {}", e);
-                break;
-            }
-        }
-        // Close stdin when done
-        drop(child_stdin);
-    });
-
-    // Main message handling loop
+    // Main processing loop - handle everything in one place
     loop {
         tokio::select! {
-            // Check if process has exited
-            result = child.wait() => {
-                match result {
+            // Handle incoming WebSocket messages
+            msg_result = ws_receiver.next() => {
+                if let Some(msg_result) = msg_result {
+                    match msg_result {
+                        Ok(ws_msg) => {
+                            match Message::from_ws_message(ws_msg) {
+                                Ok(Message::Data(DataMessage::Stdin(data))) => {
+                                    debug!("Received stdin data: {} bytes", data.len());
+                                    if let Some(ref mut stdin) = child_stdin {
+                                        if let Err(e) = stdin.write_all(&data).await {
+                                            error!("Failed to write to stdin: {}", e);
+                                            break;
+                                        }
+                                    }
+                                }
+                                Ok(Message::Control(ControlMessage::StdinEof)) => {
+                                    debug!("Received stdin EOF - closing child stdin");
+                                    child_stdin = None;
+                                }
+                                Ok(Message::Control(ControlMessage::Terminate(term_msg))) => {
+                                    info!("Received terminate request: {}", term_msg.signal);
+                                    match term_msg.signal.as_str() {
+                                        "TERM" => {
+                                            use nix::sys::signal::{self, Signal};
+                                            use nix::unistd::Pid;
+                                            if let Some(id) = child.id() {
+                                                let pid = Pid::from_raw(id as i32);
+                                                let _ = signal::kill(pid, Signal::SIGTERM);
+                                            }
+                                        }
+                                        "KILL" => {
+                                            use nix::sys::signal::{self, Signal};
+                                            use nix::unistd::Pid;
+                                            if let Some(id) = child.id() {
+                                                let pid = Pid::from_raw(id as i32);
+                                                let _ = signal::kill(pid, Signal::SIGKILL);
+                                            }
+                                        }
+                                        "INT" => {
+                                            use nix::sys::signal::{self, Signal};
+                                            use nix::unistd::Pid;
+                                            if let Some(id) = child.id() {
+                                                let pid = Pid::from_raw(id as i32);
+                                                let _ = signal::kill(pid, Signal::SIGINT);
+                                            }
+                                        }
+                                        _ => {
+                                            warn!("Unknown signal: {}", term_msg.signal);
+                                        }
+                                    }
+                                }
+                                Ok(msg) => {
+                                    debug!("Ignoring message during spawn: {:?}", msg);
+                                }
+                                Err(e) => {
+                                    warn!("Failed to parse message during spawn: {}", e);
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            error!("WebSocket error during spawn: {}", e);
+                            break;
+                        }
+                    }
+                } else {
+                    // WebSocket closed
+                    break;
+                }
+            }
+
+            // Read from stdout
+            stdout_result = child_stdout.read(&mut stdout_buffer) => {
+                match stdout_result {
+                    Ok(0) => {
+                        debug!("Stdout EOF reached");
+                        // Continue - process might still be running and stderr might have data
+                    }
+                    Ok(n) => {
+                        debug!("Read {} bytes from stdout", n);
+                        let data_msg = DataMessage::Stdout(stdout_buffer[..n].to_vec());
+                        if let Err(e) = ws_sender.send(data_msg.to_ws_message()).await {
+                            error!("Failed to send stdout data: {}", e);
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        error!("Failed to read stdout: {}", e);
+                        break;
+                    }
+                }
+            }
+
+            // Read from stderr
+            stderr_result = child_stderr.read(&mut stderr_buffer) => {
+                match stderr_result {
+                    Ok(0) => {
+                        debug!("Stderr EOF reached");
+                        // Continue - process might still be running and stdout might have data
+                    }
+                    Ok(n) => {
+                        debug!("Read {} bytes from stderr", n);
+                        let data_msg = DataMessage::Stderr(stderr_buffer[..n].to_vec());
+                        if let Err(e) = ws_sender.send(data_msg.to_ws_message()).await {
+                            error!("Failed to send stderr data: {}", e);
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        error!("Failed to read stderr: {}", e);
+                        break;
+                    }
+                }
+            }
+
+            // Wait for process to complete
+            exit_result = child.wait() => {
+                match exit_result {
                     Ok(status) => {
                         info!("Process exited with status: {}", status);
                         let exit_msg = if let Some(code) = status.code() {
@@ -338,7 +329,10 @@ async fn handle_spawn_request(
                                 signal: "TERM".to_string()
                             })
                         };
-                        ws_sender.send(exit_msg.to_ws_message()?)?;
+
+                        if let Err(e) = ws_sender.send(exit_msg.to_ws_message()?).await {
+                            error!("Failed to send exit message: {}", e);
+                        }
                         break;
                     }
                     Err(e) => {
@@ -349,54 +343,13 @@ async fn handle_spawn_request(
                             message: e.to_string(),
                             retryable: false,
                         });
-                        ws_sender.send(error_msg.to_ws_message()?)?;
+                        ws_sender.send(error_msg.to_ws_message()?).await?;
                         break;
-                    }
-                }
-            }
-
-            // Handle terminate signals
-            signal = terminate_rx.recv() => {
-                if let Some(sig) = signal {
-                    info!("Terminating process with signal: {}", sig);
-                    match sig.as_str() {
-                        "TERM" => {
-                            use nix::sys::signal::{self, Signal};
-                            use nix::unistd::Pid;
-                            if let Some(id) = child.id() {
-                                let pid = Pid::from_raw(id as i32);
-                                let _ = signal::kill(pid, Signal::SIGTERM);
-                            }
-                        }
-                        "KILL" => {
-                            use nix::sys::signal::{self, Signal};
-                            use nix::unistd::Pid;
-                            if let Some(id) = child.id() {
-                                let pid = Pid::from_raw(id as i32);
-                                let _ = signal::kill(pid, Signal::SIGKILL);
-                            }
-                        }
-                        "INT" => {
-                            use nix::sys::signal::{self, Signal};
-                            use nix::unistd::Pid;
-                            if let Some(id) = child.id() {
-                                let pid = Pid::from_raw(id as i32);
-                                let _ = signal::kill(pid, Signal::SIGINT);
-                            }
-                        }
-                        _ => {
-                            warn!("Unknown signal: {}", sig);
-                        }
                     }
                 }
             }
         }
     }
-
-    // Clean up tasks
-    stdout_task.abort();
-    stderr_task.abort();
-    stdin_task.abort();
 
     Ok(())
 }

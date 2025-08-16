@@ -53,10 +53,17 @@ struct PendingConnection {
 }
 
 #[derive(Debug)]
+struct ConnectionInfo {
+    sender: mpsc::UnboundedSender<WsMessage>,
+    peer_id: Option<Uuid>,
+}
+
+#[derive(Debug)]
 struct BrokerState {
     config: BrokerConfig,
-    waiting_clients: DashMap<String, Vec<PendingConnection>>, // job_category -> clients
-    waiting_workers: DashMap<String, Vec<PendingConnection>>, // job_category -> workers
+    waiting_clients: DashMap<String, Vec<PendingConnection>>,
+    waiting_workers: DashMap<String, Vec<PendingConnection>>,
+    connections: DashMap<Uuid, ConnectionInfo>, // ALL active connections
 }
 
 impl BrokerState {
@@ -65,6 +72,7 @@ impl BrokerState {
             config,
             waiting_clients: DashMap::new(),
             waiting_workers: DashMap::new(),
+            connections: DashMap::new(),
         }
     }
 
@@ -118,40 +126,6 @@ impl BrokerState {
         None
     }
 
-    fn check_for_pair(&self, connection_id: Uuid) -> Option<PendingConnection> {
-        // Check in waiting clients
-        for mut entry in self.waiting_clients.iter_mut() {
-            for conn in entry.value_mut().iter() {
-                if conn.id == connection_id {
-                    // This is a client waiting, check for available workers
-                    if let Some(mut workers) = self.waiting_workers.get_mut(&conn.job_category) {
-                        if let Some(worker) = workers.pop() {
-                            return Some(worker);
-                        }
-                    }
-                    return None;
-                }
-            }
-        }
-        
-        // Check in waiting workers
-        for mut entry in self.waiting_workers.iter_mut() {
-            for conn in entry.value_mut().iter() {
-                if conn.id == connection_id {
-                    // This is a worker waiting, check for available clients
-                    if let Some(mut clients) = self.waiting_clients.get_mut(&conn.job_category) {
-                        if let Some(client) = clients.pop() {
-                            return Some(client);
-                        }
-                    }
-                    return None;
-                }
-            }
-        }
-        
-        None
-    }
-    
     fn remove_waiting_connection(&self, connection_id: Uuid) {
         // Remove from waiting clients
         for mut entry in self.waiting_clients.iter_mut() {
@@ -279,11 +253,7 @@ async fn handle_websocket_connection(
     let connection_id = Uuid::new_v4();
     info!(
         "New {} connection {} for category {}",
-        if matches!(role, Role::Client) {
-            "client"
-        } else {
-            "worker"
-        },
+        if matches!(role, Role::Client) { "client" } else { "worker" },
         connection_id,
         job_category
     );
@@ -291,7 +261,16 @@ async fn handle_websocket_connection(
     let (mut sender, mut receiver) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<WsMessage>();
 
-    // Create pending connection
+    // Store this connection in the global map
+    state.connections.insert(
+        connection_id,
+        ConnectionInfo {
+            sender: tx.clone(),
+            peer_id: None,
+        },
+    );
+
+    // Create pending connection for pairing
     let pending_conn = PendingConnection {
         id: connection_id,
         role: role.clone(),
@@ -302,70 +281,52 @@ async fn handle_websocket_connection(
 
     // Try to pair with waiting counterpart
     let paired_conn = state.add_waiting_connection(pending_conn);
-
-    if let Some(peer) = paired_conn {
-        info!("Connections paired: {} and {}", connection_id, peer.id);
-
-        // Send a special message to notify the peer that pairing is complete
-        // This will wake up the waiting connection
-        info!("Sending pairing notification to {}", peer.id);
-        if let Err(e) = peer.sender.send(WsMessage::Text("__PAIRED__".into())) {
-            warn!("Failed to send pairing notification: {:?}", e);
+    
+    let peer_id = if let Some(peer) = paired_conn {
+        info!("Immediately paired: {} with {}", connection_id, peer.id);
+        
+        // Update both connections to know about each other
+        if let Some(mut my_info) = state.connections.get_mut(&connection_id) {
+            my_info.peer_id = Some(peer.id);
         }
         
-        // Relay messages between the two connections
-        let peer_tx = peer.sender;
+        // Notify waiting peer and update its peer_id
+        state.connections.get_mut(&peer.id).map(|mut peer_info| {
+            peer_info.peer_id = Some(connection_id);
+            // Notify waiting peer that it's been paired
+            let _ = peer_info.sender.send(WsMessage::Text("__PAIRED__".into()));
+        });
         
-        // Spawn task to relay from this connection to peer
-        let relay_to_peer = {
-            let peer_tx = peer_tx.clone();
-            tokio::spawn(async move {
-                while let Some(Ok(msg)) = receiver.next().await {
-                    if peer_tx.send(msg).is_err() {
-                        break;
-                    }
-                }
-            })
-        };
-
-        // Spawn task to relay from peer to this connection
-        let relay_from_peer = {
-            tokio::spawn(async move {
-                while let Some(msg) = rx.recv().await {
-                    // Filter out the pairing notification
-                    if let WsMessage::Text(text) = &msg {
-                        if text.as_str() == "__PAIRED__" {
-                            continue;
-                        }
-                    }
-                    if sender.send(msg).await.is_err() {
-                        break;
-                    }
-                }
-            })
-        };
-
-        // Wait for either relay to finish
-        tokio::select! {
-            _ = relay_to_peer => {},
-            _ = relay_from_peer => {},
-        }
-
-        info!("Connection {} finished", connection_id);
+        Some(peer.id)
     } else {
-        // No immediate pair - wait for one
-        let timeout_duration = Duration::from_millis(state.config.pair_timeout_ms);
-        
-        // Keep polling for a pair while handling messages
-        let timeout = tokio::time::sleep(timeout_duration);
-        let mut check_interval = tokio::time::interval(Duration::from_millis(100));
-        
-        tokio::pin!(timeout);
+        // Wait for pairing
+        info!("Connection {} waiting for peer", connection_id);
+        let timeout = Duration::from_millis(state.config.pair_timeout_ms);
+        let deadline = Instant::now() + timeout;
         
         loop {
             tokio::select! {
-                // Check for timeout
-                _ = &mut timeout => {
+                // Check for messages (including pairing notification)
+                msg = rx.recv() => {
+                    if let Some(msg) = msg {
+                        if let WsMessage::Text(text) = &msg {
+                            if text.as_str() == "__PAIRED__" {
+                                // We've been paired! Find our peer
+                                let peer_id = state.connections.get(&connection_id)
+                                    .and_then(|info| info.peer_id);
+                                
+                                if let Some(pid) = peer_id {
+                                    info!("Connection {} paired with {}", connection_id, pid);
+                                    break peer_id;
+                                }
+                            }
+                        }
+                        // Other messages ignored while waiting
+                    }
+                }
+                
+                // Timeout check
+                _ = tokio::time::sleep_until(deadline.into()) => {
                     warn!("Connection {} timed out waiting for pair", connection_id);
                     let error_msg = ErrorMessage {
                         r#where: "broker".to_string(),
@@ -377,77 +338,64 @@ async fn handle_websocket_connection(
                     };
                     let _ = sender.send(WsMessage::Text(format!("E{}",
                         serde_json::to_string(&error_msg).unwrap_or_default()).into())).await;
-                    break;
-                }
-                
-                // Check for pairing notification
-                msg = rx.recv() => {
-                    if let Some(msg) = msg {
-                        info!("Connection {} received message while waiting", connection_id);
-                        // Check if this is the pairing notification
-                        if let WsMessage::Text(text) = &msg {
-                            info!("Text message: {}", text.as_str());
-                            if text.as_str() == "__PAIRED__" {
-                                info!("Connection {} received pairing notification", connection_id);
-                                
-                                // Now we need to find our peer and start relaying
-                                // The peer has already set up their relay tasks
-                                // We need to set up our own
-                                
-                                // Continue receiving and relaying messages
-                                // Relay our incoming WebSocket messages to our tx (which peer is listening to)
-                                info!("Starting relay tasks for {}", connection_id);
-                                let relay_to_peer = tokio::spawn(async move {
-                                    while let Some(Ok(msg)) = receiver.next().await {
-                                        if tx.send(msg).is_err() {
-                                            break;
-                                        }
-                                    }
-                                });
-                                
-                                let relay_from_peer = tokio::spawn(async move {
-                                    while let Some(msg) = rx.recv().await {
-                                        // Filter out the pairing notification
-                                        if let WsMessage::Text(text) = &msg {
-                                            if text.as_str() == "__PAIRED__" {
-                                                continue;
-                                            }
-                                        }
-                                        if sender.send(msg).await.is_err() {
-                                            break;
-                                        }
-                                    }
-                                });
-                                
-                                tokio::select! {
-                                    _ = relay_to_peer => {
-                                        info!("relay_to_peer finished for {}", connection_id);
-                                    },
-                                    _ = relay_from_peer => {
-                                        info!("relay_from_peer finished for {}", connection_id);
-                                    },
-                                }
-                                
-                                info!("Connection {} finished", connection_id);
-                                break;
-                            }
-                        }
-                        // If not pairing notification, this might be an error or other message
-                        // Send it to the client
-                        let _ = sender.send(msg).await;
-                    }
-                }
-                
-                // Periodically check if we got paired (backup mechanism)
-                _ = check_interval.tick() => {
-                    // This is now just a backup in case the notification fails
+                    
+                    // Clean up and exit
+                    state.remove_waiting_connection(connection_id);
+                    state.connections.remove(&connection_id);
+                    return;
                 }
             }
+        }
+    };
+    
+    // At this point we're paired - start relaying
+    if let Some(peer_id) = peer_id {
+        info!("Starting relay between {} and {}", connection_id, peer_id);
+        
+        // Relay incoming WebSocket messages to peer
+        let state_clone = state.clone();
+        let conn_id = connection_id;
+        let relay_to_peer = tokio::spawn(async move {
+            while let Some(Ok(msg)) = receiver.next().await {
+                // Look up peer's sender and forward
+                if let Some(peer_info) = state_clone.connections.get(&peer_id) {
+                    if peer_info.sender.send(msg).is_err() {
+                        break;
+                    }
+                } else {
+                    break; // Peer disconnected
+                }
+            }
+            info!("Relay to peer stopped for {}", conn_id);
+        });
+        
+        // Relay messages from channel to WebSocket
+        let relay_from_peer = tokio::spawn(async move {
+            while let Some(msg) = rx.recv().await {
+                // Skip pairing notifications
+                if let WsMessage::Text(text) = &msg {
+                    if text.as_str() == "__PAIRED__" {
+                        continue;
+                    }
+                }
+                if sender.send(msg).await.is_err() {
+                    break;
+                }
+            }
+            info!("Relay from peer stopped for {}", connection_id);
+        });
+        
+        // Wait for either relay to finish
+        tokio::select! {
+            _ = relay_to_peer => {},
+            _ = relay_from_peer => {},
         }
     }
     
     // Clean up
+    info!("Cleaning up connection {}", connection_id);
     state.remove_waiting_connection(connection_id);
+    state.connections.remove(&connection_id);
 }
 
 pub async fn run_broker(
@@ -481,7 +429,7 @@ pub async fn run_broker(
 mod tests {
     use super::*;
     use axum::http::{HeaderMap, HeaderValue};
-    use tokio::sync::{mpsc, oneshot};
+    use tokio::sync::mpsc;
 
     fn create_test_config() -> BrokerConfig {
         BrokerConfig {

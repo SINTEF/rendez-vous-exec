@@ -570,3 +570,536 @@ async fn test_invalid_authentication() {
     // Cleanup
     broker_task.abort();
 }
+
+#[tokio::test]
+async fn test_command_not_found() {
+    let port = find_available_port();
+    let broker_config = BrokerConfig {
+        listen_addr: format!("127.0.0.1:{}", port),
+        client_tokens: vec!["test_client".to_string()],
+        worker_tokens: vec!["test_worker".to_string()],
+        pair_timeout_ms: 10000,
+    };
+
+    // Start broker
+    let broker_task = tokio::spawn(async move { run_broker(broker_config).await });
+
+    assert!(wait_for_service(port, 50).await, "Broker failed to start");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let worker_config = WorkerConfig {
+        broker_url: format!("ws://127.0.0.1:{}/ws/worker", port),
+        token: "test_worker".to_string(),
+        job_category: "test".to_string(),
+        agent: "test-worker/1.0".to_string(),
+    };
+
+    let client_config = ClientConfig {
+        broker_url: format!("ws://127.0.0.1:{}/ws/client", port),
+        token: "test_client".to_string(),
+        job_category: "test".to_string(),
+        agent: "test-client/1.0".to_string(),
+    };
+
+    // Start worker
+    let worker_task = tokio::spawn(async move { run_worker(worker_config).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // Run a command that doesn't exist
+    let job = JobRequest {
+        argv: vec!["nonexistent_command_12345".to_string()],
+        env: HashMap::new(),
+        cwd: None,
+        stdin_data: None,
+    };
+
+    let client_task = tokio::spawn(async move { run_client(client_config, job).await });
+
+    let result = timeout(Duration::from_secs(10), client_task).await;
+
+    match result {
+        Ok(client_result) => {
+            match client_result.expect("Client task should succeed") {
+                Ok(_exit_code) => {
+                    panic!("Nonexistent command should fail");
+                }
+                Err(_) => {
+                    // Expected - command not found should return an error
+                }
+            }
+        }
+        Err(_) => {
+            panic!("Test timed out");
+        }
+    }
+
+    // Cleanup
+    worker_task.abort();
+    broker_task.abort();
+}
+
+#[tokio::test]
+async fn test_large_stdin_data() {
+    let port = find_available_port();
+    let broker_config = BrokerConfig {
+        listen_addr: format!("127.0.0.1:{}", port),
+        client_tokens: vec!["test_client".to_string()],
+        worker_tokens: vec!["test_worker".to_string()],
+        pair_timeout_ms: 10000,
+    };
+
+    // Start broker
+    let broker_task = tokio::spawn(async move { run_broker(broker_config).await });
+
+    assert!(wait_for_service(port, 50).await, "Broker failed to start");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let worker_config = WorkerConfig {
+        broker_url: format!("ws://127.0.0.1:{}/ws/worker", port),
+        token: "test_worker".to_string(),
+        job_category: "large_data_test".to_string(),
+        agent: "test-worker/1.0".to_string(),
+    };
+
+    let client_config = ClientConfig {
+        broker_url: format!("ws://127.0.0.1:{}/ws/client", port),
+        token: "test_client".to_string(),
+        job_category: "large_data_test".to_string(),
+        agent: "test-client/1.0".to_string(),
+    };
+
+    // Start worker
+    let worker_task = tokio::spawn(async move { run_worker(worker_config).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // Create large stdin data (1MB)
+    let large_data = vec![b'A'; 1024 * 1024];
+
+    let job = JobRequest {
+        argv: vec!["wc".to_string(), "-c".to_string()], // Count bytes
+        env: HashMap::new(),
+        cwd: None,
+        stdin_data: Some(large_data),
+    };
+
+    let client_task = tokio::spawn(async move { run_client(client_config, job).await });
+
+    let result = timeout(Duration::from_secs(30), client_task).await;
+
+    match result {
+        Ok(client_result) => {
+            let exit_code = client_result
+                .expect("Client task should succeed")
+                .expect("Client should succeed");
+            assert_eq!(exit_code, 0, "Large stdin test should succeed");
+        }
+        Err(_) => {
+            panic!("Test timed out");
+        }
+    }
+
+    // Cleanup
+    worker_task.abort();
+    broker_task.abort();
+}
+
+#[tokio::test]
+async fn test_command_with_stdout_and_stderr() {
+    let port = find_available_port();
+    let broker_config = BrokerConfig {
+        listen_addr: format!("127.0.0.1:{}", port),
+        client_tokens: vec!["test_client".to_string()],
+        worker_tokens: vec!["test_worker".to_string()],
+        pair_timeout_ms: 10000,
+    };
+
+    // Start broker
+    let broker_task = tokio::spawn(async move { run_broker(broker_config).await });
+
+    assert!(wait_for_service(port, 50).await, "Broker failed to start");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let worker_config = WorkerConfig {
+        broker_url: format!("ws://127.0.0.1:{}/ws/worker", port),
+        token: "test_worker".to_string(),
+        job_category: "stderr_test".to_string(),
+        agent: "test-worker/1.0".to_string(),
+    };
+
+    let client_config = ClientConfig {
+        broker_url: format!("ws://127.0.0.1:{}/ws/client", port),
+        token: "test_client".to_string(),
+        job_category: "stderr_test".to_string(),
+        agent: "test-client/1.0".to_string(),
+    };
+
+    // Start worker
+    let worker_task = tokio::spawn(async move { run_worker(worker_config).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // Command that writes to both stdout and stderr
+    let job = JobRequest {
+        argv: vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            "echo 'stdout message'; echo 'stderr message' >&2".to_string(),
+        ],
+        env: HashMap::new(),
+        cwd: None,
+        stdin_data: None,
+    };
+
+    let client_task = tokio::spawn(async move { run_client(client_config, job).await });
+
+    let result = timeout(Duration::from_secs(10), client_task).await;
+
+    match result {
+        Ok(client_result) => {
+            let exit_code = client_result
+                .expect("Client task should succeed")
+                .expect("Client should succeed");
+            assert_eq!(exit_code, 0, "Stdout/stderr test should succeed");
+        }
+        Err(_) => {
+            panic!("Test timed out");
+        }
+    }
+
+    // Cleanup
+    worker_task.abort();
+    broker_task.abort();
+}
+
+#[tokio::test]
+async fn test_empty_stdin() {
+    let port = find_available_port();
+    let broker_config = BrokerConfig {
+        listen_addr: format!("127.0.0.1:{}", port),
+        client_tokens: vec!["test_client".to_string()],
+        worker_tokens: vec!["test_worker".to_string()],
+        pair_timeout_ms: 10000,
+    };
+
+    // Start broker
+    let broker_task = tokio::spawn(async move { run_broker(broker_config).await });
+
+    assert!(wait_for_service(port, 50).await, "Broker failed to start");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let worker_config = WorkerConfig {
+        broker_url: format!("ws://127.0.0.1:{}/ws/worker", port),
+        token: "test_worker".to_string(),
+        job_category: "empty_stdin_test".to_string(),
+        agent: "test-worker/1.0".to_string(),
+    };
+
+    let client_config = ClientConfig {
+        broker_url: format!("ws://127.0.0.1:{}/ws/client", port),
+        token: "test_client".to_string(),
+        job_category: "empty_stdin_test".to_string(),
+        agent: "test-client/1.0".to_string(),
+    };
+
+    // Start worker
+    let worker_task = tokio::spawn(async move { run_worker(worker_config).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // Test with empty stdin
+    let job = JobRequest {
+        argv: vec!["cat".to_string()],
+        env: HashMap::new(),
+        cwd: None,
+        stdin_data: Some(vec![]), // Empty stdin
+    };
+
+    let client_task = tokio::spawn(async move { run_client(client_config, job).await });
+
+    let result = timeout(Duration::from_secs(10), client_task).await;
+
+    match result {
+        Ok(client_result) => {
+            let exit_code = client_result
+                .expect("Client task should succeed")
+                .expect("Client should succeed");
+            assert_eq!(exit_code, 0, "Empty stdin test should succeed");
+        }
+        Err(_) => {
+            panic!("Test timed out");
+        }
+    }
+
+    // Cleanup
+    worker_task.abort();
+    broker_task.abort();
+}
+
+#[tokio::test]
+async fn test_binary_data_transmission() {
+    let port = find_available_port();
+    let broker_config = BrokerConfig {
+        listen_addr: format!("127.0.0.1:{}", port),
+        client_tokens: vec!["test_client".to_string()],
+        worker_tokens: vec!["test_worker".to_string()],
+        pair_timeout_ms: 10000,
+    };
+
+    // Start broker
+    let broker_task = tokio::spawn(async move { run_broker(broker_config).await });
+
+    assert!(wait_for_service(port, 50).await, "Broker failed to start");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let worker_config = WorkerConfig {
+        broker_url: format!("ws://127.0.0.1:{}/ws/worker", port),
+        token: "test_worker".to_string(),
+        job_category: "binary_test".to_string(),
+        agent: "test-worker/1.0".to_string(),
+    };
+
+    let client_config = ClientConfig {
+        broker_url: format!("ws://127.0.0.1:{}/ws/client", port),
+        token: "test_client".to_string(),
+        job_category: "binary_test".to_string(),
+        agent: "test-client/1.0".to_string(),
+    };
+
+    // Start worker
+    let worker_task = tokio::spawn(async move { run_worker(worker_config).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // Create binary data with null bytes and various byte values
+    let mut binary_data = Vec::new();
+    for i in 0..=255u8 {
+        binary_data.push(i);
+    }
+
+    let job = JobRequest {
+        argv: vec!["cat".to_string()],
+        env: HashMap::new(),
+        cwd: None,
+        stdin_data: Some(binary_data),
+    };
+
+    let client_task = tokio::spawn(async move { run_client(client_config, job).await });
+
+    let result = timeout(Duration::from_secs(10), client_task).await;
+
+    match result {
+        Ok(client_result) => {
+            let exit_code = client_result
+                .expect("Client task should succeed")
+                .expect("Client should succeed");
+            assert_eq!(exit_code, 0, "Binary data test should succeed");
+        }
+        Err(_) => {
+            panic!("Test timed out");
+        }
+    }
+
+    // Cleanup
+    worker_task.abort();
+    broker_task.abort();
+}
+
+#[tokio::test]
+async fn test_multiple_workers_same_category() {
+    let port = find_available_port();
+    let broker_config = BrokerConfig {
+        listen_addr: format!("127.0.0.1:{}", port),
+        client_tokens: vec!["test_client".to_string()],
+        worker_tokens: vec!["test_worker".to_string()],
+        pair_timeout_ms: 10000,
+    };
+
+    // Start broker
+    let broker_task = tokio::spawn(async move { run_broker(broker_config).await });
+
+    assert!(wait_for_service(port, 50).await, "Broker failed to start");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // Start multiple workers with same category
+    let worker1_config = WorkerConfig {
+        broker_url: format!("ws://127.0.0.1:{}/ws/worker", port),
+        token: "test_worker".to_string(),
+        job_category: "multi_worker_test".to_string(),
+        agent: "test-worker/1.0".to_string(),
+    };
+
+    let worker2_config = WorkerConfig {
+        broker_url: format!("ws://127.0.0.1:{}/ws/worker", port),
+        token: "test_worker".to_string(),
+        job_category: "multi_worker_test".to_string(),
+        agent: "test-worker/1.0".to_string(),
+    };
+
+    let worker1_task = tokio::spawn(async move { run_worker(worker1_config).await });
+    let worker2_task = tokio::spawn(async move { run_worker(worker2_config).await });
+
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // Run a client job - should be picked up by one of the workers
+    let client_config = ClientConfig {
+        broker_url: format!("ws://127.0.0.1:{}/ws/client", port),
+        token: "test_client".to_string(),
+        job_category: "multi_worker_test".to_string(),
+        agent: "test-client/1.0".to_string(),
+    };
+
+    let job = JobRequest {
+        argv: vec!["echo".to_string(), "multi-worker-test".to_string()],
+        env: HashMap::new(),
+        cwd: None,
+        stdin_data: None,
+    };
+
+    let client_task = tokio::spawn(async move { run_client(client_config, job).await });
+
+    let result = timeout(Duration::from_secs(10), client_task).await;
+
+    match result {
+        Ok(client_result) => {
+            let exit_code = client_result
+                .expect("Client task should succeed")
+                .expect("Client should succeed");
+            assert_eq!(exit_code, 0, "Multi-worker test should succeed");
+        }
+        Err(_) => {
+            panic!("Test timed out");
+        }
+    }
+
+    // Cleanup
+    worker1_task.abort();
+    worker2_task.abort();
+    broker_task.abort();
+}
+
+#[tokio::test]
+async fn test_long_running_process() {
+    let port = find_available_port();
+    let broker_config = BrokerConfig {
+        listen_addr: format!("127.0.0.1:{}", port),
+        client_tokens: vec!["test_client".to_string()],
+        worker_tokens: vec!["test_worker".to_string()],
+        pair_timeout_ms: 10000,
+    };
+
+    // Start broker
+    let broker_task = tokio::spawn(async move { run_broker(broker_config).await });
+
+    assert!(wait_for_service(port, 50).await, "Broker failed to start");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let worker_config = WorkerConfig {
+        broker_url: format!("ws://127.0.0.1:{}/ws/worker", port),
+        token: "test_worker".to_string(),
+        job_category: "long_running_test".to_string(),
+        agent: "test-worker/1.0".to_string(),
+    };
+
+    let client_config = ClientConfig {
+        broker_url: format!("ws://127.0.0.1:{}/ws/client", port),
+        token: "test_client".to_string(),
+        job_category: "long_running_test".to_string(),
+        agent: "test-client/1.0".to_string(),
+    };
+
+    // Start worker
+    let worker_task = tokio::spawn(async move { run_worker(worker_config).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // Run a process that sleeps for a few seconds
+    let job = JobRequest {
+        argv: vec!["sleep".to_string(), "3".to_string()],
+        env: HashMap::new(),
+        cwd: None,
+        stdin_data: None,
+    };
+
+    let client_task = tokio::spawn(async move { run_client(client_config, job).await });
+
+    let result = timeout(Duration::from_secs(15), client_task).await;
+
+    match result {
+        Ok(client_result) => {
+            let exit_code = client_result
+                .expect("Client task should succeed")
+                .expect("Client should succeed");
+            assert_eq!(exit_code, 0, "Long running process should succeed");
+        }
+        Err(_) => {
+            panic!("Test timed out");
+        }
+    }
+
+    // Cleanup
+    worker_task.abort();
+    broker_task.abort();
+}
+
+#[tokio::test]
+async fn test_complex_command_with_pipes() {
+    let port = find_available_port();
+    let broker_config = BrokerConfig {
+        listen_addr: format!("127.0.0.1:{}", port),
+        client_tokens: vec!["test_client".to_string()],
+        worker_tokens: vec!["test_worker".to_string()],
+        pair_timeout_ms: 10000,
+    };
+
+    // Start broker
+    let broker_task = tokio::spawn(async move { run_broker(broker_config).await });
+
+    assert!(wait_for_service(port, 50).await, "Broker failed to start");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let worker_config = WorkerConfig {
+        broker_url: format!("ws://127.0.0.1:{}/ws/worker", port),
+        token: "test_worker".to_string(),
+        job_category: "complex_test".to_string(),
+        agent: "test-worker/1.0".to_string(),
+    };
+
+    let client_config = ClientConfig {
+        broker_url: format!("ws://127.0.0.1:{}/ws/client", port),
+        token: "test_client".to_string(),
+        job_category: "complex_test".to_string(),
+        agent: "test-client/1.0".to_string(),
+    };
+
+    // Start worker
+    let worker_task = tokio::spawn(async move { run_worker(worker_config).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // Complex shell command with pipes and redirects
+    let job = JobRequest {
+        argv: vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            "echo 'line1\nline2\nline3' | grep 'line2' | wc -l".to_string(),
+        ],
+        env: HashMap::new(),
+        cwd: None,
+        stdin_data: None,
+    };
+
+    let client_task = tokio::spawn(async move { run_client(client_config, job).await });
+
+    let result = timeout(Duration::from_secs(10), client_task).await;
+
+    match result {
+        Ok(client_result) => {
+            let exit_code = client_result
+                .expect("Client task should succeed")
+                .expect("Client should succeed");
+            assert_eq!(exit_code, 0, "Complex command should succeed");
+        }
+        Err(_) => {
+            panic!("Test timed out");
+        }
+    }
+
+    // Cleanup
+    worker_task.abort();
+    broker_task.abort();
+}

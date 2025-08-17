@@ -4,13 +4,14 @@ A tiny remote execution system over WebSockets. Run commands on remote workers t
 
 ## ⚠️ WARNING: This is VibeCoded
 
-Vibe-coded with ChatGPT5 and Claude Code. Use at your own risk.
+A human Vibe-coded this project using ChatGPT5 and Claude Code. Consider not using it if you are allergic to vibe-coded software engineering.
 
 ## Quick Start
 
 **Prerequisites:** Rust/Cargo installed
 
 1. **Build and configure:**
+
    ```bash
    cargo build --release
    ./target/release/rendez-vous-exec gen-config --output config.toml
@@ -18,13 +19,14 @@ Vibe-coded with ChatGPT5 and Claude Code. Use at your own risk.
    ```
 
 2. **Run (3 terminals):**
+
    ```bash
    # Terminal 1: Broker
    ./target/release/rendez-vous-exec --config config.toml broker
-   
-   # Terminal 2: Worker  
+
+   # Terminal 2: Worker
    ./target/release/rendez-vous-exec --config config.toml worker --job-category test
-   
+
    # Terminal 3: Client
    echo "Hello World" | ./target/release/rendez-vous-exec --config config.toml client \
        --job-category test --stdin -- cat
@@ -51,6 +53,7 @@ Client                  Broker                  Worker
 ```
 
 **Real-time Line Streaming**: stdin/stdout/stderr are processed line-by-line for immediate feedback.
+
 - **stdin**: Sent and flushed immediately on each line/write
 - **stdout/stderr**: Buffered line reading with immediate transmission
 
@@ -82,6 +85,12 @@ allowed_commands = ["/usr/bin/cat", "/usr/bin/echo", "/bin/sh"]
 ```bash
 cargo test
 ```
+
+## Gotchas
+
+- *Do Not use in production*: this is a prototype to test vibe coding in Rust. Use at your own risk.
+- *This is not a tty proxy*: running `tty` will return `not a tty`. Consider using SSH or similar instead.
+- *This has not been security audited by humans*: again, use at your own risk.
 
 ## License
 

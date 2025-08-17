@@ -103,14 +103,14 @@ async fn test_command_config_no_args_enforcement() {
     let result = timeout(Duration::from_secs(5), client_task).await;
 
     // Should fail because arguments are not allowed
-    match result {
-        Ok(client_result) => match client_result {
+    if let Ok(client_result) = result {
+        match client_result {
             Ok(Ok(_)) => panic!("Command with args should be blocked for no-args command"),
             Ok(Err(_)) => {} // Expected - arguments not allowed
             Err(_) => {}     // Expected - task failed
-        },
-        Err(_) => {} // Expected - timeout or failure
+        }
     }
+    // Timeout is also acceptable (Err case)
 
     worker_task.abort();
     broker_task.abort();
@@ -268,14 +268,14 @@ async fn test_command_config_disallowed_argument_blocked() {
     let result = timeout(Duration::from_secs(5), client_task).await;
 
     // Should fail because argument is not in whitelist
-    match result {
-        Ok(client_result) => match client_result {
+    if let Ok(client_result) = result {
+        match client_result {
             Ok(Ok(_)) => panic!("Disallowed argument should be blocked"),
             Ok(Err(_)) => {} // Expected - argument not allowed
             Err(_) => {}     // Expected - task failed
-        },
-        Err(_) => {} // Expected - timeout or failure
+        }
     }
+    // Timeout is also acceptable (Err case)
 
     worker_task.abort();
     broker_task.abort();
@@ -325,14 +325,14 @@ async fn test_command_config_max_args_limit() {
     let result = timeout(Duration::from_secs(5), client_task).await;
 
     // Should fail because too many arguments
-    match result {
-        Ok(client_result) => match client_result {
+    if let Ok(client_result) = result {
+        match client_result {
             Ok(Ok(_)) => panic!("Command with too many args should be blocked"),
             Ok(Err(_)) => {} // Expected - too many arguments
             Err(_) => {}     // Expected - task failed
-        },
-        Err(_) => {} // Expected - timeout or failure
+        }
     }
+    // Timeout is also acceptable (Err case)
 
     worker_task.abort();
     broker_task.abort();
@@ -494,14 +494,14 @@ async fn test_empty_command_list_denies_all() {
     let result = timeout(Duration::from_secs(5), client_task).await;
 
     // Should fail because no commands are configured
-    match result {
-        Ok(client_result) => match client_result {
+    if let Ok(client_result) = result {
+        match client_result {
             Ok(Ok(_)) => panic!("Empty command list should deny all commands"),
             Ok(Err(_)) => {} // Expected - no commands allowed
             Err(_) => {}     // Expected - task failed
-        },
-        Err(_) => {} // Expected - timeout or failure
+        }
     }
+    // Timeout is also acceptable (Err case)
 
     worker_task.abort();
     broker_task.abort();
@@ -543,16 +543,16 @@ async fn test_case_sensitive_command_matching() {
     let result = timeout(Duration::from_secs(5), client_task).await;
 
     // Should fail because command matching is case-sensitive
-    match result {
-        Ok(client_result) => match client_result {
+    if let Ok(client_result) = result {
+        match client_result {
             Ok(Ok(_)) => panic!(
                 "Case-sensitive command matching should reject 'echo' when 'Echo' is allowed"
             ),
             Ok(Err(_)) => {} // Expected - case mismatch
             Err(_) => {}     // Expected - task failed
-        },
-        Err(_) => {} // Expected - timeout or failure
+        }
     }
+    // Timeout is also acceptable (Err case)
 
     worker_task.abort();
     broker_task.abort();

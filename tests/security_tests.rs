@@ -218,37 +218,35 @@ async fn test_command_error_leaks_allowed_commands_list() {
     let result = timeout(Duration::from_secs(10), client_task).await;
 
     // Should fail but the error message should NOT leak the allowed commands list
-    match result {
-        Ok(client_result) => {
-            match client_result {
-                Ok(Ok(_)) => panic!("Disallowed command should have failed"),
-                Ok(Err(error_msg)) => {
-                    // Verify fix: Check that error message no longer contains sensitive command paths
-                    let error_str = error_msg.to_string();
-                    if error_str.contains("/usr/bin/secret-admin-tool")
-                        || error_str.contains("/opt/internal/financial-processor")
-                        || error_str.contains("/bin/production-deploy")
-                    {
-                        panic!(
-                            "SECURITY BUG: Error message still discloses allowed commands list: {}",
-                            error_str
-                        );
-                    }
-                    // Verify that the error message is appropriately generic
-                    assert!(
-                        error_str.contains("not allowed"),
-                        "Error message should indicate command is not allowed"
-                    );
-                    assert!(
-                        error_str.contains("forbidden_command"),
-                        "Error message should include the attempted command"
+    if let Ok(client_result) = result {
+        match client_result {
+            Ok(Ok(_)) => panic!("Disallowed command should have failed"),
+            Ok(Err(error_msg)) => {
+                // Verify fix: Check that error message no longer contains sensitive command paths
+                let error_str = error_msg.to_string();
+                if error_str.contains("/usr/bin/secret-admin-tool")
+                    || error_str.contains("/opt/internal/financial-processor")
+                    || error_str.contains("/bin/production-deploy")
+                {
+                    panic!(
+                        "SECURITY BUG: Error message still discloses allowed commands list: {}",
+                        error_str
                     );
                 }
-                Err(_) => {} // Task failed, that's fine
+                // Verify that the error message is appropriately generic
+                assert!(
+                    error_str.contains("not allowed"),
+                    "Error message should indicate command is not allowed"
+                );
+                assert!(
+                    error_str.contains("forbidden_command"),
+                    "Error message should include the attempted command"
+                );
             }
+            Err(_) => {} // Task failed, that's fine
         }
-        Err(_) => {} // Timeout, that's acceptable
     }
+    // Timeout is also acceptable (Err case)
 
     worker_task.abort();
     broker_task.abort();

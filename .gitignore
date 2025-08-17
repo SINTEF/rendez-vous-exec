@@ -15,3 +15,12 @@ target
 
 # Claude
 .claude/settings.local.json
+
+# Security: Exclude token files and actual configuration
+config.toml
+tokens/
+*.tokens
+*.token
+
+# Coverage
+coverage

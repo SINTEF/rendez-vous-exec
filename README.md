@@ -1,10 +1,14 @@
 # rendez-vous-exec
 
-A tiny remote execution system over WebSockets. Run commands on remote workers through a central broker.
+A dangerous vibe-coded remote execution system over WebSockets. Run UNIX commands on remote workers through a central broker.
 
-## ⚠️ WARNING: This is VibeCoded
+## ⚠️ WARNING: This is a dangerous VibeCoded Prototype
 
 A human Vibe-coded this project using ChatGPT5 and Claude Code. Consider not using it if you are allergic to vibe-coded software engineering.
+
+This was done to explore the capabilities of Vibe coding in Rust and to create a proof-of-concept for a remote execution system. Something somewhat scary.
+
+We observed that AI agents do not really care about security, unless you ask, repeatedly. **This project has not received an independent human-made security audit.**
 
 ## Quick Start
 

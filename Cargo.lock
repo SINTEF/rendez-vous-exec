@@ -922,6 +922,7 @@ name = "rendez-vous-exec"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "bytes",
  "clap",
  "dashmap",
  "futures-util",

@@ -1,3 +1,4 @@
+use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -155,7 +156,8 @@ impl ControlMessage {
             Self::Ping(msg) => serde_json::to_string(msg)?,
         };
 
-        let mut content = vec![type_byte];
+        let mut content = Vec::with_capacity(1 + payload.len());
+        content.push(type_byte);
         content.extend_from_slice(payload.as_bytes());
         Ok(tokio_tungstenite::tungstenite::Message::Text(
             String::from_utf8_lossy(&content).to_string().into(),
@@ -186,9 +188,9 @@ impl ControlMessage {
 /// Data message envelope
 #[derive(Debug, Clone)]
 pub enum DataMessage {
-    Stdin(Vec<u8>),
-    Stdout(Vec<u8>),
-    Stderr(Vec<u8>),
+    Stdin(Bytes),
+    Stdout(Bytes),
+    Stderr(Bytes),
 }
 
 impl DataMessage {
@@ -206,7 +208,8 @@ impl DataMessage {
             Self::Stdin(data) | Self::Stdout(data) | Self::Stderr(data) => data,
         };
 
-        let mut content = vec![type_byte];
+        let mut content = Vec::with_capacity(1 + data.len());
+        content.push(type_byte);
         content.extend_from_slice(data);
         tokio_tungstenite::tungstenite::Message::Binary(content.into())
     }
@@ -220,9 +223,9 @@ impl DataMessage {
         let payload = if data.len() > 1 { &data[1..] } else { &[] };
 
         match MessageType::from_byte(type_byte) {
-            Some(MessageType::StdinData) => Ok(Self::Stdin(payload.to_vec())),
-            Some(MessageType::StdoutData) => Ok(Self::Stdout(payload.to_vec())),
-            Some(MessageType::StderrData) => Ok(Self::Stderr(payload.to_vec())),
+            Some(MessageType::StdinData) => Ok(Self::Stdin(Bytes::copy_from_slice(payload))),
+            Some(MessageType::StdoutData) => Ok(Self::Stdout(Bytes::copy_from_slice(payload))),
+            Some(MessageType::StderrData) => Ok(Self::Stderr(Bytes::copy_from_slice(payload))),
             _ => Err(format!("Invalid data message type: {}", type_byte).into()),
         }
     }
@@ -550,11 +553,11 @@ mod tests {
     #[test]
     fn test_data_message_websocket_round_trip() {
         let messages = vec![
-            DataMessage::Stdin(b"hello world\n".to_vec()),
-            DataMessage::Stdout(b"output data".to_vec()),
-            DataMessage::Stderr(b"error message".to_vec()),
-            DataMessage::Stdin(vec![]),              // Empty data
-            DataMessage::Stdout(vec![0, 1, 2, 255]), // Binary data
+            DataMessage::Stdin(Bytes::from_static(b"hello world\n")),
+            DataMessage::Stdout(Bytes::from_static(b"output data")),
+            DataMessage::Stderr(Bytes::from_static(b"error message")),
+            DataMessage::Stdin(Bytes::new()), // Empty data
+            DataMessage::Stdout(Bytes::from(vec![0, 1, 2, 255])), // Binary data
         ];
 
         for original in messages {
@@ -628,13 +631,13 @@ mod tests {
         }
 
         // Test data message
-        let data_msg = DataMessage::Stdout(b"test output".to_vec());
+        let data_msg = DataMessage::Stdout(Bytes::from_static(b"test output"));
         let ws_msg = data_msg.to_ws_message();
         let parsed = Message::from_ws_message(ws_msg).unwrap();
 
         match parsed {
             Message::Data(DataMessage::Stdout(data)) => {
-                assert_eq!(data, b"test output");
+                assert_eq!(data, Bytes::from_static(b"test output"));
             }
             _ => panic!("Expected Stdout data message"),
         }
@@ -647,9 +650,18 @@ mod tests {
     #[test]
     fn test_data_message_type_mapping() {
         let messages = vec![
-            (DataMessage::Stdin(vec![1, 2, 3]), MessageType::StdinData),
-            (DataMessage::Stdout(vec![4, 5, 6]), MessageType::StdoutData),
-            (DataMessage::Stderr(vec![7, 8, 9]), MessageType::StderrData),
+            (
+                DataMessage::Stdin(Bytes::from(vec![1, 2, 3])),
+                MessageType::StdinData,
+            ),
+            (
+                DataMessage::Stdout(Bytes::from(vec![4, 5, 6])),
+                MessageType::StdoutData,
+            ),
+            (
+                DataMessage::Stderr(Bytes::from(vec![7, 8, 9])),
+                MessageType::StderrData,
+            ),
         ];
 
         for (msg, expected_type) in messages {

@@ -1,6 +1,7 @@
 use crate::protocol::{
     ControlMessage, DataMessage, ExitMessage, HelloMessage, Message, Role, SpawnMessage,
 };
+use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use std::{
     collections::HashMap,
@@ -141,7 +142,7 @@ pub async fn run_client(
     // Send stdin data if provided
     if let Some(stdin_data) = job.stdin_data {
         if !stdin_data.is_empty() {
-            let stdin_msg = DataMessage::Stdin(stdin_data);
+            let stdin_msg = DataMessage::Stdin(Bytes::from(stdin_data));
             ws_sender.send(stdin_msg.to_ws_message()).await?;
             debug!("Sent stdin data");
         }
@@ -315,7 +316,7 @@ pub async fn run_interactive_client(
                     break;
                 }
                 Ok(_) => {
-                    let stdin_msg = DataMessage::Stdin(buffer.clone());
+                    let stdin_msg = DataMessage::Stdin(Bytes::copy_from_slice(&buffer));
                     if stdin_tx.send(stdin_msg.to_ws_message()).is_err() {
                         break;
                     }

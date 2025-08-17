@@ -2,6 +2,7 @@ use crate::protocol::{
     ControlMessage, DataMessage, ErrorMessage, ExitMessage, HelloMessage, Message, Role,
     SpawnMessage,
 };
+use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use std::process::Stdio;
 use tokio::{
@@ -202,9 +203,11 @@ async fn handle_spawn_request(
     // Security: If allowed_commands is empty, deny all commands (secure by default)
     // If allowed_commands is not empty, only allow commands in the list
     if config.allowed_commands.is_empty() {
-        return Err(format!("Command execution disabled: no commands are allowed").into());
+        return Err("Command execution disabled: no commands are allowed"
+            .to_string()
+            .into());
     }
-    
+
     if !is_command_allowed(program, &config.allowed_commands) {
         return Err(format!("Command '{}' is not allowed", program).into());
     }
@@ -320,7 +323,7 @@ async fn handle_spawn_request(
                     }
                     Ok(n) => {
                         debug!("Read {} bytes from stdout", n);
-                        let data_msg = DataMessage::Stdout(stdout_buffer[..n].to_vec());
+                        let data_msg = DataMessage::Stdout(Bytes::copy_from_slice(&stdout_buffer[..n]));
                         if let Err(e) = ws_sender.send(data_msg.to_ws_message()).await {
                             error!("Failed to send stdout data: {}", e);
                             break;
@@ -342,7 +345,7 @@ async fn handle_spawn_request(
                     }
                     Ok(n) => {
                         debug!("Read {} bytes from stderr", n);
-                        let data_msg = DataMessage::Stderr(stderr_buffer[..n].to_vec());
+                        let data_msg = DataMessage::Stderr(Bytes::copy_from_slice(&stderr_buffer[..n]));
                         if let Err(e) = ws_sender.send(data_msg.to_ws_message()).await {
                             error!("Failed to send stderr data: {}", e);
                             break;
@@ -601,41 +604,47 @@ mod tests {
     }
 
     #[test]
-    fn test_is_command_allowed_wildcard_match() {
+    fn test_is_command_allowed_no_wildcard_support() {
         let allowed_commands = vec![
-            "/usr/bin/*".to_string(),
-            "/opt/app/*".to_string(),
-            "python*".to_string(),
+            "/usr/bin/ls".to_string(),
+            "/opt/app/myapp".to_string(),
+            "python3".to_string(),
         ];
 
-        // Test wildcard matches
+        // Test exact matches
         assert!(is_command_allowed("/usr/bin/ls", &allowed_commands));
-        assert!(is_command_allowed("/usr/bin/cat", &allowed_commands));
         assert!(is_command_allowed("/opt/app/myapp", &allowed_commands));
         assert!(is_command_allowed("python3", &allowed_commands));
-        assert!(is_command_allowed("python3.11", &allowed_commands));
 
-        // Test non-matches
+        // Test non-matches (including what would be wildcard matches)
+        assert!(!is_command_allowed("/usr/bin/cat", &allowed_commands));
+        assert!(!is_command_allowed("/opt/app/other", &allowed_commands));
+        assert!(!is_command_allowed("python3.11", &allowed_commands));
         assert!(!is_command_allowed("/bin/ls", &allowed_commands));
-        assert!(!is_command_allowed("/opt/other/app", &allowed_commands));
         assert!(!is_command_allowed("ruby", &allowed_commands));
     }
 
     #[test]
-    fn test_is_command_allowed_path_traversal_protection() {
-        let allowed_commands = vec![
-            "/usr/bin/safe".to_string(),
-            "/opt/app/*".to_string(),
-        ];
+    fn test_is_command_allowed_exact_paths_only() {
+        let allowed_commands = vec!["/usr/bin/safe".to_string(), "/opt/app/myapp".to_string()];
 
-        // Test that path traversal attempts are blocked
+        // Test that path traversal attempts are blocked (no exact match)
         assert!(!is_command_allowed("../../../bin/sh", &allowed_commands));
-        assert!(!is_command_allowed("/usr/bin/../../../bin/sh", &allowed_commands));
-        assert!(!is_command_allowed("/opt/app/../../../etc/passwd", &allowed_commands));
-        
-        // Test that legitimate paths still work
+        assert!(!is_command_allowed(
+            "/usr/bin/../../../bin/sh",
+            &allowed_commands
+        ));
+        assert!(!is_command_allowed(
+            "/opt/app/../../../etc/passwd",
+            &allowed_commands
+        ));
+
+        // Test that only exact matches work
         assert!(is_command_allowed("/usr/bin/safe", &allowed_commands));
         assert!(is_command_allowed("/opt/app/myapp", &allowed_commands));
+
+        // Test that even similar paths don't match
+        assert!(!is_command_allowed("/opt/app/other", &allowed_commands));
     }
 
     #[test]
@@ -651,27 +660,23 @@ mod tests {
     #[test]
     fn test_is_command_allowed_edge_cases() {
         let allowed_commands = vec![
-            "".to_string(),  // Edge case: empty string
-            "*".to_string(), // Edge case: just asterisk
-            "cmd*".to_string(),
+            "".to_string(),     // Edge case: empty string
+            "echo".to_string(), // Normal command
         ];
 
         // Test edge cases
         assert!(is_command_allowed("", &allowed_commands)); // Empty command matches empty string
-        assert!(is_command_allowed("anything", &allowed_commands)); // Asterisk matches everything
-        assert!(is_command_allowed("cmd", &allowed_commands)); // Wildcard with empty suffix
-        assert!(is_command_allowed("cmdline", &allowed_commands)); // Normal wildcard
+        assert!(is_command_allowed("echo", &allowed_commands)); // Normal exact match
 
-        // Test non-matches
+        // Test non-matches - no wildcards supported
+        assert!(!is_command_allowed("anything", &allowed_commands));
+        assert!(!is_command_allowed("echo2", &allowed_commands));
         assert!(!is_command_allowed("other", &allowed_commands));
     }
 
     #[test]
     fn test_is_command_allowed_case_sensitivity() {
-        let allowed_commands = vec![
-            "Echo".to_string(),
-            "/usr/bin/LS".to_string(),
-        ];
+        let allowed_commands = vec!["Echo".to_string(), "/usr/bin/LS".to_string()];
 
         // Test case sensitivity (should be case-sensitive)
         assert!(is_command_allowed("Echo", &allowed_commands));

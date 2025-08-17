@@ -213,11 +213,7 @@ async fn handle_spawn_request(
     // Validate command is allowed
     if !config.allowed_commands.is_empty() && !is_command_allowed(program, &config.allowed_commands)
     {
-        return Err(format!(
-            "Command '{}' is not in allowed commands list: {:?}",
-            program, config.allowed_commands
-        )
-        .into());
+        return Err(format!("Command '{}' is not allowed", program).into());
     }
 
     // Build command

@@ -177,6 +177,76 @@ async fn test_worker_token_as_client_rejected() {
     broker_task.abort();
 }
 
+#[tokio::test]
+async fn test_command_error_leaks_allowed_commands_list() {
+    let (port, broker_task) = setup_test_broker().await;
+
+    // Start worker with restricted commands containing sensitive information
+    let sensitive_commands = vec![
+        "/usr/bin/secret-admin-tool".to_string(),
+        "/opt/internal/financial-processor".to_string(),
+        "/bin/production-deploy".to_string(),
+        "echo".to_string(),
+    ];
+
+    let worker_config = create_worker_config(
+        port,
+        "secure_worker_token",
+        "security_test",
+        sensitive_commands.clone(),
+    );
+    let worker_task = tokio::spawn(async move { run_worker(worker_config).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // Try to run a disallowed command to trigger error disclosure
+    let client_config = create_client_config(port, "secure_client_token", "security_test");
+    let job = JobRequest {
+        argv: vec!["forbidden_command".to_string()],
+        env: HashMap::new(),
+        cwd: None,
+        stdin_data: None,
+    };
+
+    let client_task = tokio::spawn(async move { run_client(client_config, job).await });
+    let result = timeout(Duration::from_secs(10), client_task).await;
+
+    // Should fail but the error message should NOT leak the allowed commands list
+    match result {
+        Ok(client_result) => {
+            match client_result {
+                Ok(Ok(_)) => panic!("Disallowed command should have failed"),
+                Ok(Err(error_msg)) => {
+                    // Verify fix: Check that error message no longer contains sensitive command paths
+                    let error_str = error_msg.to_string();
+                    if error_str.contains("/usr/bin/secret-admin-tool")
+                        || error_str.contains("/opt/internal/financial-processor")
+                        || error_str.contains("/bin/production-deploy")
+                    {
+                        panic!(
+                            "SECURITY BUG: Error message still discloses allowed commands list: {}",
+                            error_str
+                        );
+                    }
+                    // Verify that the error message is appropriately generic
+                    assert!(
+                        error_str.contains("not allowed"),
+                        "Error message should indicate command is not allowed"
+                    );
+                    assert!(
+                        error_str.contains("forbidden_command"),
+                        "Error message should include the attempted command"
+                    );
+                }
+                Err(_) => {} // Task failed, that's fine
+            }
+        }
+        Err(_) => {} // Timeout, that's acceptable
+    }
+
+    worker_task.abort();
+    broker_task.abort();
+}
+
 // ===== COMMAND EXECUTION SECURITY TESTS =====
 
 #[tokio::test]

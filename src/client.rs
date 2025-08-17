@@ -6,6 +6,7 @@ use futures_util::{SinkExt, StreamExt};
 use std::{
     collections::HashMap,
     io::{self, Write},
+    process,
 };
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio_tungstenite::{connect_async, tungstenite::Message as WsMessage};
@@ -269,16 +270,25 @@ pub async fn run_client(
                                 }
                                 Ok(Message::Control(ControlMessage::Exit(exit_msg))) => {
                                     debug!("Received exit message: {:?}", exit_msg);
-                                    match exit_msg {
+                                    let final_exit_code = match exit_msg {
                                         ExitMessage::Exited { code } => {
                                             info!("Process exited with code: {}", code);
-                                            exit_code = code;
+                                            code
                                         }
                                         ExitMessage::Signaled { signal } => {
                                             info!("Process terminated by signal: {}", signal);
-                                            exit_code = 128; // Convention for signal termination
+                                            128 // Convention for signal termination
                                         }
+                                    };
+
+                                    // If we have a stdin task running (real-time mode), exit immediately
+                                    // to avoid hanging on stdin read
+                                    if stdin_task_handle.is_some() {
+                                        debug!("Exiting immediately to avoid stdin hang");
+                                        process::exit(final_exit_code);
                                     }
+
+                                    exit_code = final_exit_code;
                                     break;
                                 }
                                 Ok(Message::Control(ControlMessage::Error(error))) => {

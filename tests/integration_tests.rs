@@ -1,7 +1,7 @@
 use rendez_vous_exec::{
     broker::{run_broker, BrokerConfig},
-    client::{run_client, ClientConfig, JobRequest},
-    worker::{run_worker, WorkerConfig},
+    client::{self, run_client, ClientConfig, JobRequest},
+    worker::{run_worker, CommandConfig, ExecConfig, WorkerConfig},
 };
 use std::collections::HashMap;
 use std::net::TcpListener;
@@ -1451,6 +1451,174 @@ async fn test_complex_command_with_pipes() {
     }
 
     // Cleanup
+    worker_task.abort();
+    broker_task.abort();
+}
+
+#[tokio::test]
+async fn test_client_exits_immediately_with_stdin() {
+    let port = find_available_port();
+    let broker_config = BrokerConfig {
+        listen_addr: format!("127.0.0.1:{}", port),
+        client_tokens: vec!["test_client".to_string()],
+        worker_tokens: vec!["test_worker".to_string()],
+        pair_timeout_ms: 10000,
+    };
+
+    let broker_task = tokio::spawn(async move { run_broker(broker_config).await });
+    assert!(wait_for_service(port, 50).await, "Broker failed to start");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let worker_config = WorkerConfig {
+        broker_url: format!("ws://127.0.0.1:{}/ws/worker", port),
+        token: "test_worker".to_string(),
+        job_category: "stdin_exit_test".to_string(),
+        agent: "test-worker/1.0".to_string(),
+        exec: ExecConfig {
+            allowed_commands: vec![CommandConfig::new("echo".to_string())],
+            default_env: std::collections::HashMap::new(),
+            working_directory: None,
+            allow_client_env: true,
+            allow_client_cwd: true,
+        },
+        #[allow(deprecated)]
+        allowed_commands: vec![],
+    };
+
+    let worker_task = tokio::spawn(async move { run_worker(worker_config).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let client_config = ClientConfig {
+        broker_url: format!("ws://127.0.0.1:{}/ws/client", port),
+        token: "test_client".to_string(),
+        job_category: "stdin_exit_test".to_string(),
+        agent: "test-client/1.0".to_string(),
+    };
+
+    let job = JobRequest {
+        argv: vec!["echo".to_string(), "test".to_string()],
+        env: std::collections::HashMap::new(),
+        cwd: None,
+        stdin_data: Some(client::REALTIME_STDIN_MARKER.to_vec()), // Use real-time stdin
+    };
+
+    let start_time = std::time::Instant::now();
+    let client_task = tokio::spawn(async move { run_client(client_config, job).await });
+
+    let result = timeout(Duration::from_secs(2), client_task).await;
+    let elapsed = start_time.elapsed();
+
+    match result {
+        Ok(client_result) => {
+            // The client should have exited via process::exit(), so this shouldn't run
+            // But if it does run (e.g., in test environment), verify the exit code
+            match client_result {
+                Ok(Ok(exit_code)) => {
+                    assert_eq!(exit_code, 0, "Echo command should succeed");
+                    // Also check that it completed quickly
+                    assert!(
+                        elapsed < Duration::from_secs(2),
+                        "Client should exit immediately, took {:?}",
+                        elapsed
+                    );
+                }
+                Ok(Err(e)) => panic!("Client should succeed: {}", e),
+                Err(_) => panic!("Client task should not panic"),
+            }
+        }
+        Err(_) => {
+            // If the test times out, it means the client is hanging - this is the bug we're fixing
+            panic!(
+                "Client should exit immediately, but timed out after {:?}. This indicates the stdin hanging bug is not fixed.",
+                elapsed
+            );
+        }
+    }
+
+    worker_task.abort();
+    broker_task.abort();
+}
+
+#[tokio::test]
+async fn test_client_exits_immediately_with_stdin_error() {
+    let port = find_available_port();
+    let broker_config = BrokerConfig {
+        listen_addr: format!("127.0.0.1:{}", port),
+        client_tokens: vec!["test_client".to_string()],
+        worker_tokens: vec!["test_worker".to_string()],
+        pair_timeout_ms: 10000,
+    };
+
+    let broker_task = tokio::spawn(async move { run_broker(broker_config).await });
+    assert!(wait_for_service(port, 50).await, "Broker failed to start");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let worker_config = WorkerConfig {
+        broker_url: format!("ws://127.0.0.1:{}/ws/worker", port),
+        token: "test_worker".to_string(),
+        job_category: "stdin_error_test".to_string(),
+        agent: "test-worker/1.0".to_string(),
+        exec: ExecConfig {
+            allowed_commands: vec![CommandConfig::new("sh".to_string())],
+            default_env: std::collections::HashMap::new(),
+            working_directory: None,
+            allow_client_env: true,
+            allow_client_cwd: true,
+        },
+        #[allow(deprecated)]
+        allowed_commands: vec![],
+    };
+
+    let worker_task = tokio::spawn(async move { run_worker(worker_config).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let client_config = ClientConfig {
+        broker_url: format!("ws://127.0.0.1:{}/ws/client", port),
+        token: "test_client".to_string(),
+        job_category: "stdin_error_test".to_string(),
+        agent: "test-client/1.0".to_string(),
+    };
+
+    let job = JobRequest {
+        argv: vec!["sh".to_string(), "-c".to_string(), "exit 42".to_string()],
+        env: std::collections::HashMap::new(),
+        cwd: None,
+        stdin_data: Some(client::REALTIME_STDIN_MARKER.to_vec()), // Use real-time stdin
+    };
+
+    let start_time = std::time::Instant::now();
+    let client_task = tokio::spawn(async move { run_client(client_config, job).await });
+
+    let result = timeout(Duration::from_secs(2), client_task).await;
+    let elapsed = start_time.elapsed();
+
+    match result {
+        Ok(client_result) => {
+            // The client should have exited via process::exit(), so this shouldn't run
+            // But if it does run (e.g., in test environment), verify the exit code
+            match client_result {
+                Ok(Ok(exit_code)) => {
+                    assert_eq!(exit_code, 42, "Exit command should return 42");
+                    // Also check that it completed quickly
+                    assert!(
+                        elapsed < Duration::from_secs(2),
+                        "Client should exit immediately, took {:?}",
+                        elapsed
+                    );
+                }
+                Ok(Err(e)) => panic!("Client should succeed but return error code: {}", e),
+                Err(_) => panic!("Client task should not panic"),
+            }
+        }
+        Err(_) => {
+            // If the test times out, it means the client is hanging - this is the bug we're fixing
+            panic!(
+                "Client should exit immediately with error code, but timed out after {:?}. This indicates the stdin hanging bug is not fixed.",
+                elapsed
+            );
+        }
+    }
+
     worker_task.abort();
     broker_task.abort();
 }

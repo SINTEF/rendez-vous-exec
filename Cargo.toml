@@ -12,6 +12,7 @@ name = "rendez-vous-exec"
 path = "src/main.rs"
 
 [dependencies]
+anyhow = "1.0"
 tokio = { version = "1.47", features = ["full"] }
 tokio-tungstenite = "0.27"
 serde = { version = "1.0", features = ["derive"] }

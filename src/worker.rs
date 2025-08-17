@@ -2,6 +2,7 @@ use crate::protocol::{
     ControlMessage, DataMessage, ErrorMessage, ExitMessage, HelloMessage, Message, Role,
     SpawnMessage,
 };
+use anyhow::{anyhow, Context, Result};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -115,12 +116,10 @@ impl WorkerConfig {
     }
 }
 
-pub async fn run_worker(
-    config: WorkerConfig,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+pub async fn run_worker(config: WorkerConfig) -> Result<()> {
     // Validate token is configured
     if config.token.is_empty() {
-        return Err("No worker token configured. Please set a token in your config file or via RENDEZ_VOUS_WORKER_TOKEN environment variable.".into());
+        return Err(anyhow!("No worker token configured. Please set a token in your config file or via RENDEZ_VOUS_WORKER_TOKEN environment variable."));
     }
 
     info!("Starting worker for category: {}", config.job_category);
@@ -416,9 +415,20 @@ async fn handle_spawn_request(
     info!("Spawned process: {} {:?}", program, args);
 
     // Get handles to stdin/stdout/stderr
-    let mut child_stdin = Some(child.stdin.take().unwrap());
-    let child_stdout = child.stdout.take().unwrap();
-    let child_stderr = child.stderr.take().unwrap();
+    let child_stdin = child
+        .stdin
+        .take()
+        .context("Failed to get stdin handle from child process")?;
+    let child_stdout = child
+        .stdout
+        .take()
+        .context("Failed to get stdout handle from child process")?;
+    let child_stderr = child
+        .stderr
+        .take()
+        .context("Failed to get stderr handle from child process")?;
+
+    let mut child_stdin = Some(child_stdin);
 
     // Create buffered readers for line-by-line reading
     let mut stdout_reader = BufReader::new(child_stdout);

@@ -37,10 +37,7 @@ async fn wait_for_service(port: u16, max_attempts: u32) -> bool {
 }
 
 /// Setup a basic test broker with secure tokens
-async fn setup_test_broker() -> (
-    u16,
-    tokio::task::JoinHandle<Result<(), Box<dyn std::error::Error + Send + Sync>>>,
-) {
+async fn setup_test_broker() -> (u16, tokio::task::JoinHandle<anyhow::Result<()>>) {
     let port = find_available_port();
     let config = BrokerConfig {
         listen_addr: format!("127.0.0.1:{}", port),

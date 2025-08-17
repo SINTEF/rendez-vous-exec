@@ -1,6 +1,7 @@
 use crate::protocol::{
     ControlMessage, DataMessage, ExitMessage, HelloMessage, Message, Role, SpawnMessage,
 };
+use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use std::{
@@ -44,13 +45,10 @@ pub struct JobRequest {
     pub stdin_data: Option<Vec<u8>>,
 }
 
-pub async fn run_client(
-    config: ClientConfig,
-    job: JobRequest,
-) -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
+pub async fn run_client(config: ClientConfig, job: JobRequest) -> Result<i32> {
     // Validate token is configured
     if config.token.is_empty() {
-        return Err("No client token configured. Please set a token in your config file or via RENDEZ_VOUS_CLIENT_TOKEN environment variable.".into());
+        return Err(anyhow!("No client token configured. Please set a token in your config file or via RENDEZ_VOUS_CLIENT_TOKEN environment variable."));
     }
 
     info!("Starting client for category: {}", config.job_category);
@@ -105,7 +103,7 @@ pub async fn run_client(
                 }
                 Ok(Message::Control(ControlMessage::Error(error))) => {
                     error!("Broker error: {}", error.message);
-                    return Err(error.message.into());
+                    return Err(anyhow!(error.message));
                 }
                 Ok(msg) => {
                     debug!("Unexpected message while waiting for worker: {:?}", msg);
@@ -122,7 +120,7 @@ pub async fn run_client(
     }
 
     if !worker_connected {
-        return Err("Failed to connect to worker".into());
+        return Err(anyhow!("Failed to connect to worker"));
     }
 
     // Send spawn request
@@ -160,7 +158,9 @@ pub async fn run_client(
                         Ok(0) => {
                             // EOF reached
                             let eof_msg = ControlMessage::StdinEof;
-                            let _ = stdin_tx.send(eof_msg.to_ws_message().unwrap());
+                            if let Ok(ws_msg) = eof_msg.to_ws_message() {
+                                let _ = stdin_tx.send(ws_msg);
+                            }
                             break;
                         }
                         Ok(_) => {
@@ -293,7 +293,7 @@ pub async fn run_client(
                                 }
                                 Ok(Message::Control(ControlMessage::Error(error))) => {
                                     error!("Worker error: {}", error.message);
-                                    return Err(error.message.into());
+                                    return Err(anyhow!(error.message));
                                 }
                                 Ok(msg) => {
                                     debug!("Received other message: {:?}", msg);
@@ -328,7 +328,7 @@ pub async fn run_interactive_client(
     argv: Vec<String>,
     env: HashMap<String, String>,
     cwd: Option<String>,
-) -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<i32> {
     info!(
         "Starting interactive client for category: {}",
         config.job_category
@@ -384,7 +384,7 @@ pub async fn run_interactive_client(
                 }
                 Ok(Message::Control(ControlMessage::Error(error))) => {
                     error!("Broker error: {}", error.message);
-                    return Err(error.message.into());
+                    return Err(anyhow!(error.message));
                 }
                 Ok(msg) => {
                     debug!("Unexpected message while waiting for worker: {:?}", msg);
@@ -401,7 +401,7 @@ pub async fn run_interactive_client(
     }
 
     if !worker_connected {
-        return Err("Failed to connect to worker".into());
+        return Err(anyhow!("Failed to connect to worker"));
     }
 
     // Send spawn request
@@ -432,7 +432,9 @@ pub async fn run_interactive_client(
                 Ok(0) => {
                     // EOF reached
                     let eof_msg = ControlMessage::StdinEof;
-                    let _ = stdin_tx.send(eof_msg.to_ws_message().unwrap());
+                    if let Ok(ws_msg) = eof_msg.to_ws_message() {
+                        let _ = stdin_tx.send(ws_msg);
+                    }
                     break;
                 }
                 Ok(_) => {
@@ -493,7 +495,7 @@ pub async fn run_interactive_client(
                                 }
                                 Ok(Message::Control(ControlMessage::Error(error))) => {
                                     error!("Worker error: {}", error.message);
-                                    return Err(error.message.into());
+                                    return Err(anyhow!(error.message));
                                 }
                                 Ok(msg) => {
                                     debug!("Received other message: {:?}", msg);

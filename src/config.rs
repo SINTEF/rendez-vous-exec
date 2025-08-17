@@ -1,5 +1,6 @@
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, path::Path};
+use std::{collections::HashMap, fs, os::unix::fs::PermissionsExt, path::Path};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Config {
@@ -14,6 +15,10 @@ pub struct Config {
     #[serde(default)]
     pub job: JobConfig,
     #[serde(default)]
+    pub client: ClientConfig,
+    #[serde(default)]
+    pub worker: WorkerConfig,
+    #[serde(default)]
     pub exec: ExecConfig,
 }
 
@@ -25,8 +30,14 @@ pub struct ServerConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SecurityConfig {
-    pub client_tokens: Vec<String>,
-    pub worker_tokens: Vec<String>,
+    /// Path to file containing client tokens (one per line)
+    /// File must have 0600 permissions (owner read/write only)
+    /// Generate strong tokens with: openssl rand -base64 32
+    pub client_tokens_file: Option<String>,
+    /// Path to file containing worker tokens (one per line)
+    /// File must have 0600 permissions (owner read/write only)
+    /// Generate strong tokens with: openssl rand -base64 32
+    pub worker_tokens_file: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -39,13 +50,28 @@ pub struct LimitsConfig {
 pub struct BrokerConnectionConfig {
     #[serde(default = "default_broker_url")]
     pub url: String,
-    pub token: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobConfig {
     #[serde(default = "default_job_category")]
     pub job_category: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ClientConfig {
+    /// Path to file containing client token
+    /// File must have 0600 permissions (owner read/write only)
+    /// Generate strong token with: openssl rand -base64 32
+    pub token_file: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct WorkerConfig {
+    /// Path to file containing worker token
+    /// File must have 0600 permissions (owner read/write only)
+    /// Generate strong token with: openssl rand -base64 32
+    pub token_file: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -103,6 +129,63 @@ fn default_job_category() -> String {
     "compute".to_string()
 }
 
+/// Load tokens from a file with security validation
+fn load_tokens_from_file<P: AsRef<Path>>(path: P) -> Result<Vec<String>> {
+    let path = path.as_ref();
+
+    // Check if file exists
+    if !path.exists() {
+        bail!("Token file does not exist: {}", path.display());
+    }
+
+    // Check file permissions (must be 0600 - owner read/write only)
+    let metadata = fs::metadata(path)
+        .with_context(|| format!("Failed to read metadata for {}", path.display()))?;
+
+    let permissions = metadata.permissions();
+    let mode = permissions.mode() & 0o777; // Extract permission bits
+
+    if mode != 0o600 {
+        bail!(
+            "Token file {} has insecure permissions {:o}. Must be 0600 (owner read/write only).",
+            path.display(),
+            mode
+        );
+    }
+
+    // Read and parse tokens
+    let content = fs::read_to_string(path)
+        .with_context(|| format!("Failed to read token file {}", path.display()))?;
+
+    let mut tokens = Vec::new();
+    for (line_num, line) in content.lines().enumerate() {
+        let line = line.trim();
+
+        // Skip empty lines and comments
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+
+        // Validate token length (minimum 32 characters for security)
+        if line.len() < 32 {
+            bail!(
+                "Token on line {} in {} is too short ({}). Minimum length is 32 characters.",
+                line_num + 1,
+                path.display(),
+                line.len()
+            );
+        }
+
+        tokens.push(line.to_string());
+    }
+
+    if tokens.is_empty() {
+        bail!("No valid tokens found in {}", path.display());
+    }
+
+    Ok(tokens)
+}
+
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
@@ -123,7 +206,6 @@ impl Default for BrokerConnectionConfig {
     fn default() -> Self {
         Self {
             url: default_broker_url(),
-            token: String::new(),
         }
     }
 }
@@ -146,29 +228,50 @@ impl Config {
     }
 
     /// Validate the configuration for broker usage
-    pub fn validate_for_broker(&self) -> Result<(), String> {
-        if self.security.client_tokens.is_empty() {
-            return Err("No client tokens configured. Please add client_tokens to your config file or set them via environment variables.".to_string());
+    pub fn validate_for_broker(&self) -> Result<()> {
+        if self.security.client_tokens_file.is_none() {
+            bail!("No client tokens file configured. Please set client_tokens_file in your config file.");
         }
-        if self.security.worker_tokens.is_empty() {
-            return Err("No worker tokens configured. Please add worker_tokens to your config file or set them via environment variables.".to_string());
+        if self.security.worker_tokens_file.is_none() {
+            bail!("No worker tokens file configured. Please set worker_tokens_file in your config file.");
         }
+
+        // Validate that token files can be loaded
+        if let Some(ref path) = self.security.client_tokens_file {
+            load_tokens_from_file(path).with_context(|| "Failed to load client tokens")?;
+        }
+        if let Some(ref path) = self.security.worker_tokens_file {
+            load_tokens_from_file(path).with_context(|| "Failed to load worker tokens")?;
+        }
+
         Ok(())
     }
 
     /// Validate the configuration for client usage
-    pub fn validate_for_client(&self) -> Result<(), String> {
-        if self.broker.token.is_empty() {
-            return Err("No client token configured. Please set a token in your config file or via RENDEZ_VOUS_CLIENT_TOKEN environment variable.".to_string());
+    pub fn validate_for_client(&self) -> Result<()> {
+        if self.client.token_file.is_none() {
+            bail!("No client token file configured. Please set client.token_file in your config file.");
         }
+
+        // Validate that token file can be loaded
+        if let Some(ref path) = self.client.token_file {
+            load_tokens_from_file(path).with_context(|| "Failed to load client token")?;
+        }
+
         Ok(())
     }
 
     /// Validate the configuration for worker usage
-    pub fn validate_for_worker(&self) -> Result<(), String> {
-        if self.broker.token.is_empty() {
-            return Err("No worker token configured. Please set a token in your config file or via RENDEZ_VOUS_WORKER_TOKEN environment variable.".to_string());
+    pub fn validate_for_worker(&self) -> Result<()> {
+        if self.worker.token_file.is_none() {
+            bail!("No worker token file configured. Please set worker.token_file in your config file.");
         }
+
+        // Validate that token file can be loaded
+        if let Some(ref path) = self.worker.token_file {
+            load_tokens_from_file(path).with_context(|| "Failed to load worker token")?;
+        }
+
         Ok(())
     }
 
@@ -181,16 +284,30 @@ impl Config {
         Ok(())
     }
 
-    pub fn to_broker_config(&self) -> crate::broker::BrokerConfig {
-        crate::broker::BrokerConfig {
+    pub fn to_broker_config(&self) -> Result<crate::broker::BrokerConfig> {
+        let client_tokens = if let Some(ref path) = self.security.client_tokens_file {
+            load_tokens_from_file(path)
+                .with_context(|| "Failed to load client tokens for broker")?
+        } else {
+            bail!("No client tokens file configured");
+        };
+
+        let worker_tokens = if let Some(ref path) = self.security.worker_tokens_file {
+            load_tokens_from_file(path)
+                .with_context(|| "Failed to load worker tokens for broker")?
+        } else {
+            bail!("No worker tokens file configured");
+        };
+
+        Ok(crate::broker::BrokerConfig {
             listen_addr: self.server.listen_addr.clone(),
-            client_tokens: self.security.client_tokens.clone(),
-            worker_tokens: self.security.worker_tokens.clone(),
+            client_tokens,
+            worker_tokens,
             pair_timeout_ms: self.limits.pair_timeout_ms,
-        }
+        })
     }
 
-    pub fn to_worker_config(&self, agent: String) -> crate::worker::WorkerConfig {
+    pub fn to_worker_config(&self, agent: String) -> Result<crate::worker::WorkerConfig> {
         let url = if self.broker.url.ends_with("/ws/worker") {
             self.broker.url.clone()
         } else if self.broker.url.ends_with('/') {
@@ -199,9 +316,20 @@ impl Config {
             format!("{}/ws/worker", self.broker.url)
         };
 
-        crate::worker::WorkerConfig {
+        let token = if let Some(ref path) = self.worker.token_file {
+            let tokens = load_tokens_from_file(path)
+                .with_context(|| "Failed to load worker token for worker config")?;
+            tokens
+                .into_iter()
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("No tokens found in worker token file"))?
+        } else {
+            bail!("No worker token file configured");
+        };
+
+        Ok(crate::worker::WorkerConfig {
             broker_url: url,
-            token: self.broker.token.clone(),
+            token,
             job_category: self.job.job_category.clone(),
             agent,
             exec: crate::worker::ExecConfig {
@@ -236,10 +364,10 @@ impl Config {
             },
             #[allow(deprecated)]
             allowed_commands: self.exec.allowed_commands.clone(), // For backward compatibility
-        }
+        })
     }
 
-    pub fn to_client_config(&self, agent: String) -> crate::client::ClientConfig {
+    pub fn to_client_config(&self, agent: String) -> Result<crate::client::ClientConfig> {
         let url = if self.broker.url.ends_with("/ws/client") {
             self.broker.url.clone()
         } else if self.broker.url.ends_with('/') {
@@ -248,12 +376,23 @@ impl Config {
             format!("{}/ws/client", self.broker.url)
         };
 
-        crate::client::ClientConfig {
+        let token = if let Some(ref path) = self.client.token_file {
+            let tokens = load_tokens_from_file(path)
+                .with_context(|| "Failed to load client token for client config")?;
+            tokens
+                .into_iter()
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("No tokens found in client token file"))?
+        } else {
+            bail!("No client token file configured");
+        };
+
+        Ok(crate::client::ClientConfig {
             broker_url: url,
-            token: self.broker.token.clone(),
+            token,
             job_category: self.job.job_category.clone(),
             agent,
-        }
+        })
     }
 }
 
@@ -268,11 +407,11 @@ mod tests {
         let config = Config::default();
         assert_eq!(config.server.listen_addr, "0.0.0.0:8080");
         assert_eq!(config.job.job_category, "compute");
-        assert!(config.security.client_tokens.is_empty()); // No default tokens for security
-        assert!(config.security.worker_tokens.is_empty()); // No default tokens for security
+        assert!(config.security.client_tokens_file.is_none()); // No default token files for security
+        assert!(config.security.worker_tokens_file.is_none()); // No default token files for security
         assert_eq!(config.limits.pair_timeout_ms, 30000);
         assert_eq!(config.broker.url, "ws://localhost:8080");
-        assert_eq!(config.broker.token, ""); // No default token for security
+        // No token field in BrokerConnectionConfig anymore
     }
 
     #[test]
@@ -284,8 +423,8 @@ mod tests {
     #[test]
     fn test_security_config_default() {
         let security_config = SecurityConfig::default();
-        assert!(security_config.client_tokens.is_empty()); // No default tokens for security
-        assert!(security_config.worker_tokens.is_empty()); // No default tokens for security
+        assert!(security_config.client_tokens_file.is_none()); // No default token files for security
+        assert!(security_config.worker_tokens_file.is_none()); // No default token files for security
     }
 
     #[test]
@@ -298,7 +437,7 @@ mod tests {
     fn test_broker_connection_config_default() {
         let broker_config = BrokerConnectionConfig::default();
         assert_eq!(broker_config.url, "ws://localhost:8080");
-        assert_eq!(broker_config.token, ""); // No default token for security
+        // No token field in BrokerConnectionConfig anymore
     }
 
     #[test]
@@ -322,11 +461,17 @@ mod tests {
 
         assert_eq!(config.server.listen_addr, parsed.server.listen_addr);
         assert_eq!(config.job.job_category, parsed.job.job_category);
-        assert_eq!(config.security.client_tokens, parsed.security.client_tokens);
-        assert_eq!(config.security.worker_tokens, parsed.security.worker_tokens);
+        assert_eq!(
+            config.security.client_tokens_file,
+            parsed.security.client_tokens_file
+        );
+        assert_eq!(
+            config.security.worker_tokens_file,
+            parsed.security.worker_tokens_file
+        );
         assert_eq!(config.limits.pair_timeout_ms, parsed.limits.pair_timeout_ms);
         assert_eq!(config.broker.url, parsed.broker.url);
-        assert_eq!(config.broker.token, parsed.broker.token);
+        // No token field in BrokerConnectionConfig anymore
     }
 
     #[test]
@@ -336,19 +481,20 @@ mod tests {
                 listen_addr: "127.0.0.1:9000".to_string(),
             },
             security: SecurityConfig {
-                client_tokens: vec!["custom_client".to_string()],
-                worker_tokens: vec!["custom_worker".to_string()],
+                client_tokens_file: Some("test_client.tokens".to_string()),
+                worker_tokens_file: Some("test_worker.tokens".to_string()),
             },
             limits: LimitsConfig {
                 pair_timeout_ms: 60000,
             },
             broker: BrokerConnectionConfig {
                 url: "wss://example.com/ws".to_string(),
-                token: "secret_token".to_string(),
             },
             job: JobConfig {
                 job_category: "ml".to_string(),
             },
+            client: ClientConfig::default(),
+            worker: WorkerConfig::default(),
             exec: ExecConfig {
                 env: [("PATH".to_string(), "/usr/bin".to_string())].into(),
                 cwd: Some("/tmp".to_string()),
@@ -364,11 +510,17 @@ mod tests {
         let parsed: Config = toml::from_str(&toml_str).unwrap();
 
         assert_eq!(parsed.server.listen_addr, "127.0.0.1:9000");
-        assert_eq!(parsed.security.client_tokens, vec!["custom_client"]);
-        assert_eq!(parsed.security.worker_tokens, vec!["custom_worker"]);
+        assert_eq!(
+            parsed.security.client_tokens_file,
+            Some("test_client.tokens".to_string())
+        );
+        assert_eq!(
+            parsed.security.worker_tokens_file,
+            Some("test_worker.tokens".to_string())
+        );
         assert_eq!(parsed.limits.pair_timeout_ms, 60000);
         assert_eq!(parsed.broker.url, "wss://example.com/ws");
-        assert_eq!(parsed.broker.token, "secret_token");
+        // No token field in BrokerConnectionConfig anymore
         assert_eq!(parsed.job.job_category, "ml");
         assert_eq!(parsed.exec.env.get("PATH"), Some(&"/usr/bin".to_string()));
         assert_eq!(parsed.exec.cwd, Some("/tmp".to_string()));
@@ -418,13 +570,35 @@ mod tests {
 
     #[test]
     fn test_to_broker_config() {
+        use std::fs;
+        use tempfile::NamedTempFile;
+
+        // Create temporary token files
+        let client_file = NamedTempFile::new().unwrap();
+        let worker_file = NamedTempFile::new().unwrap();
+
+        // Write tokens to files with proper format (minimum 32 chars)
+        fs::write(
+            client_file.path(),
+            "client1_token_12345678901234567890\nclient2_token_12345678901234567890\n",
+        )
+        .unwrap();
+        fs::write(worker_file.path(), "worker1_token_12345678901234567890\n").unwrap();
+
+        // Set proper permissions (0600)
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = client_file.as_file().metadata().unwrap().permissions();
+        perms.set_mode(0o600);
+        fs::set_permissions(client_file.path(), perms.clone()).unwrap();
+        fs::set_permissions(worker_file.path(), perms).unwrap();
+
         let config = Config {
             server: ServerConfig {
                 listen_addr: "127.0.0.1:8082".to_string(),
             },
             security: SecurityConfig {
-                client_tokens: vec!["client1".to_string(), "client2".to_string()],
-                worker_tokens: vec!["worker1".to_string()],
+                client_tokens_file: Some(client_file.path().to_string_lossy().to_string()),
+                worker_tokens_file: Some(worker_file.path().to_string_lossy().to_string()),
             },
             limits: LimitsConfig {
                 pair_timeout_ms: 45000,
@@ -432,20 +606,50 @@ mod tests {
             ..Default::default()
         };
 
-        let broker_config = config.to_broker_config();
+        let broker_config = config.to_broker_config().unwrap();
 
         assert_eq!(broker_config.listen_addr, "127.0.0.1:8082");
-        assert_eq!(broker_config.client_tokens, vec!["client1", "client2"]);
-        assert_eq!(broker_config.worker_tokens, vec!["worker1"]);
+        assert_eq!(
+            broker_config.client_tokens,
+            vec![
+                "client1_token_12345678901234567890",
+                "client2_token_12345678901234567890"
+            ]
+        );
+        assert_eq!(
+            broker_config.worker_tokens,
+            vec!["worker1_token_12345678901234567890"]
+        );
         assert_eq!(broker_config.pair_timeout_ms, 45000);
     }
 
     #[test]
     fn test_to_worker_config() {
+        use std::fs;
+        use tempfile::NamedTempFile;
+
+        // Create temporary token file
+        let worker_file = NamedTempFile::new().unwrap();
+
+        // Write token to file with proper format (minimum 32 chars)
+        fs::write(
+            worker_file.path(),
+            "worker_secret_token_12345678901234567890\n",
+        )
+        .unwrap();
+
+        // Set proper permissions (0600)
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = worker_file.as_file().metadata().unwrap().permissions();
+        perms.set_mode(0o600);
+        fs::set_permissions(worker_file.path(), perms).unwrap();
+
         let config = Config {
             broker: BrokerConnectionConfig {
                 url: "ws://broker.example.com".to_string(),
-                token: "worker_secret".to_string(),
+            },
+            worker: WorkerConfig {
+                token_file: Some(worker_file.path().to_string_lossy().to_string()),
             },
             job: JobConfig {
                 job_category: "compute".to_string(),
@@ -453,23 +657,40 @@ mod tests {
             ..Default::default()
         };
 
-        let worker_config = config.to_worker_config("test-worker/1.0".to_string());
+        let worker_config = config
+            .to_worker_config("test-worker/1.0".to_string())
+            .unwrap();
 
         assert_eq!(
             worker_config.broker_url,
             "ws://broker.example.com/ws/worker"
         );
-        assert_eq!(worker_config.token, "worker_secret");
+        assert_eq!(
+            worker_config.token,
+            "worker_secret_token_12345678901234567890"
+        );
         assert_eq!(worker_config.job_category, "compute");
         assert_eq!(worker_config.agent, "test-worker/1.0");
     }
 
     #[test]
     fn test_to_worker_config_with_existing_path() {
+        use std::fs;
+        use tempfile::NamedTempFile;
+
+        // Create temporary token file
+        let worker_file = NamedTempFile::new().unwrap();
+        fs::write(worker_file.path(), "worker_token_12345678901234567890\n").unwrap();
+        let mut perms = worker_file.as_file().metadata().unwrap().permissions();
+        perms.set_mode(0o600);
+        fs::set_permissions(worker_file.path(), perms).unwrap();
+
         let config = Config {
             broker: BrokerConnectionConfig {
                 url: "ws://broker.example.com/ws/worker".to_string(),
-                token: "worker_secret".to_string(),
+            },
+            worker: WorkerConfig {
+                token_file: Some(worker_file.path().to_string_lossy().to_string()),
             },
             job: JobConfig {
                 job_category: "gpu".to_string(),
@@ -477,7 +698,9 @@ mod tests {
             ..Default::default()
         };
 
-        let worker_config = config.to_worker_config("test-worker/1.0".to_string());
+        let worker_config = config
+            .to_worker_config("test-worker/1.0".to_string())
+            .unwrap();
 
         // Should not add another /ws/worker if already present
         assert_eq!(
@@ -489,15 +712,29 @@ mod tests {
 
     #[test]
     fn test_to_worker_config_with_trailing_slash() {
+        use std::fs;
+        use tempfile::NamedTempFile;
+
+        // Create temporary token file
+        let worker_file = NamedTempFile::new().unwrap();
+        fs::write(worker_file.path(), "worker_token_12345678901234567890\n").unwrap();
+        let mut perms = worker_file.as_file().metadata().unwrap().permissions();
+        perms.set_mode(0o600);
+        fs::set_permissions(worker_file.path(), perms).unwrap();
+
         let config = Config {
             broker: BrokerConnectionConfig {
                 url: "ws://broker.example.com/".to_string(),
-                token: "worker_secret".to_string(),
+            },
+            worker: WorkerConfig {
+                token_file: Some(worker_file.path().to_string_lossy().to_string()),
             },
             ..Default::default()
         };
 
-        let worker_config = config.to_worker_config("test-worker/1.0".to_string());
+        let worker_config = config
+            .to_worker_config("test-worker/1.0".to_string())
+            .unwrap();
 
         assert_eq!(
             worker_config.broker_url,
@@ -507,10 +744,26 @@ mod tests {
 
     #[test]
     fn test_to_client_config() {
+        use std::fs;
+        use tempfile::NamedTempFile;
+
+        // Create temporary token file
+        let client_file = NamedTempFile::new().unwrap();
+        fs::write(
+            client_file.path(),
+            "client_secret_token_12345678901234567890\n",
+        )
+        .unwrap();
+        let mut perms = client_file.as_file().metadata().unwrap().permissions();
+        perms.set_mode(0o600);
+        fs::set_permissions(client_file.path(), perms).unwrap();
+
         let config = Config {
             broker: BrokerConnectionConfig {
                 url: "ws://broker.example.com".to_string(),
-                token: "client_secret".to_string(),
+            },
+            client: ClientConfig {
+                token_file: Some(client_file.path().to_string_lossy().to_string()),
             },
             job: JobConfig {
                 job_category: "data".to_string(),
@@ -518,23 +771,40 @@ mod tests {
             ..Default::default()
         };
 
-        let client_config = config.to_client_config("test-client/1.0".to_string());
+        let client_config = config
+            .to_client_config("test-client/1.0".to_string())
+            .unwrap();
 
         assert_eq!(
             client_config.broker_url,
             "ws://broker.example.com/ws/client"
         );
-        assert_eq!(client_config.token, "client_secret");
+        assert_eq!(
+            client_config.token,
+            "client_secret_token_12345678901234567890"
+        );
         assert_eq!(client_config.job_category, "data");
         assert_eq!(client_config.agent, "test-client/1.0");
     }
 
     #[test]
     fn test_to_client_config_with_existing_path() {
+        use std::fs;
+        use tempfile::NamedTempFile;
+
+        // Create temporary token file
+        let client_file = NamedTempFile::new().unwrap();
+        fs::write(client_file.path(), "client_token_12345678901234567890\n").unwrap();
+        let mut perms = client_file.as_file().metadata().unwrap().permissions();
+        perms.set_mode(0o600);
+        fs::set_permissions(client_file.path(), perms).unwrap();
+
         let config = Config {
             broker: BrokerConnectionConfig {
                 url: "ws://broker.example.com/ws/client".to_string(),
-                token: "client_secret".to_string(),
+            },
+            client: ClientConfig {
+                token_file: Some(client_file.path().to_string_lossy().to_string()),
             },
             job: JobConfig {
                 job_category: "analysis".to_string(),
@@ -542,7 +812,9 @@ mod tests {
             ..Default::default()
         };
 
-        let client_config = config.to_client_config("test-client/1.0".to_string());
+        let client_config = config
+            .to_client_config("test-client/1.0".to_string())
+            .unwrap();
 
         // Should not add another /ws/client if already present
         assert_eq!(
@@ -554,15 +826,29 @@ mod tests {
 
     #[test]
     fn test_to_client_config_with_trailing_slash() {
+        use std::fs;
+        use tempfile::NamedTempFile;
+
+        // Create temporary token file
+        let client_file = NamedTempFile::new().unwrap();
+        fs::write(client_file.path(), "client_token_12345678901234567890\n").unwrap();
+        let mut perms = client_file.as_file().metadata().unwrap().permissions();
+        perms.set_mode(0o600);
+        fs::set_permissions(client_file.path(), perms).unwrap();
+
         let config = Config {
             broker: BrokerConnectionConfig {
                 url: "ws://broker.example.com/".to_string(),
-                token: "client_secret".to_string(),
+            },
+            client: ClientConfig {
+                token_file: Some(client_file.path().to_string_lossy().to_string()),
             },
             ..Default::default()
         };
 
-        let client_config = config.to_client_config("test-client/1.0".to_string());
+        let client_config = config
+            .to_client_config("test-client/1.0".to_string())
+            .unwrap();
 
         assert_eq!(
             client_config.broker_url,
@@ -587,10 +873,200 @@ job_category = "custom"
         assert_eq!(config.job.job_category, "custom");
 
         // Default values should be applied
-        assert!(config.security.client_tokens.is_empty()); // No default tokens for security
-        assert!(config.security.worker_tokens.is_empty()); // No default tokens for security
+        assert!(config.security.client_tokens_file.is_none()); // No default token files for security
+        assert!(config.security.worker_tokens_file.is_none()); // No default token files for security
         assert_eq!(config.limits.pair_timeout_ms, 30000);
         assert_eq!(config.broker.url, "ws://localhost:8080");
-        assert_eq!(config.broker.token, ""); // No default token for security
+        // No token field in BrokerConnectionConfig anymore
+    }
+
+    #[test]
+    fn test_load_tokens_from_file_missing_file() {
+        let result = load_tokens_from_file("/nonexistent/path/tokens.txt");
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("Token file does not exist"));
+    }
+
+    #[test]
+    fn test_load_tokens_from_file_wrong_permissions() {
+        use std::fs;
+        use tempfile::NamedTempFile;
+
+        let temp_file = NamedTempFile::new().unwrap();
+        fs::write(temp_file.path(), "valid_token_with_32_characters_minimum").unwrap();
+
+        // Set wrong permissions (readable by others)
+        let mut perms = temp_file.as_file().metadata().unwrap().permissions();
+        perms.set_mode(0o644); // readable by group and others
+        fs::set_permissions(temp_file.path(), perms).unwrap();
+
+        let result = load_tokens_from_file(temp_file.path());
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("has insecure permissions"));
+    }
+
+    #[test]
+    fn test_load_tokens_from_file_wrong_permissions_world_writable() {
+        use std::fs;
+        use tempfile::NamedTempFile;
+
+        let temp_file = NamedTempFile::new().unwrap();
+        fs::write(temp_file.path(), "another_valid_token_32_chars_minimum").unwrap();
+
+        // Set dangerous permissions (world writable)
+        let mut perms = temp_file.as_file().metadata().unwrap().permissions();
+        perms.set_mode(0o666); // readable and writable by everyone
+        fs::set_permissions(temp_file.path(), perms).unwrap();
+
+        let result = load_tokens_from_file(temp_file.path());
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("has insecure permissions"));
+    }
+
+    #[test]
+    fn test_load_tokens_from_file_token_too_short() {
+        use std::fs;
+        use tempfile::NamedTempFile;
+
+        let temp_file = NamedTempFile::new().unwrap();
+        fs::write(temp_file.path(), "short_token").unwrap(); // Only 11 characters
+
+        // Set correct permissions
+        let mut perms = temp_file.as_file().metadata().unwrap().permissions();
+        perms.set_mode(0o600);
+        fs::set_permissions(temp_file.path(), perms).unwrap();
+
+        let result = load_tokens_from_file(temp_file.path());
+        assert!(result.is_err());
+        let error_msg = result.unwrap_err().to_string();
+        assert!(error_msg.contains("is too short"));
+        assert!(error_msg.contains("Minimum length is 32"));
+    }
+
+    #[test]
+    fn test_load_tokens_from_file_empty_file() {
+        use std::fs;
+        use tempfile::NamedTempFile;
+
+        let temp_file = NamedTempFile::new().unwrap();
+        fs::write(temp_file.path(), "").unwrap(); // Empty file
+
+        // Set correct permissions
+        let mut perms = temp_file.as_file().metadata().unwrap().permissions();
+        perms.set_mode(0o600);
+        fs::set_permissions(temp_file.path(), perms).unwrap();
+
+        let result = load_tokens_from_file(temp_file.path());
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("No valid tokens found"));
+    }
+
+    #[test]
+    fn test_load_tokens_from_file_only_comments_and_whitespace() {
+        use std::fs;
+        use tempfile::NamedTempFile;
+
+        let temp_file = NamedTempFile::new().unwrap();
+        fs::write(
+            temp_file.path(),
+            "# This is a comment\n   \n# Another comment\n\n",
+        )
+        .unwrap();
+
+        // Set correct permissions
+        let mut perms = temp_file.as_file().metadata().unwrap().permissions();
+        perms.set_mode(0o600);
+        fs::set_permissions(temp_file.path(), perms).unwrap();
+
+        let result = load_tokens_from_file(temp_file.path());
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("No valid tokens found"));
+    }
+
+    #[test]
+    fn test_load_tokens_from_file_correct_format() {
+        use std::fs;
+        use tempfile::NamedTempFile;
+
+        let temp_file = NamedTempFile::new().unwrap();
+        fs::write(
+            temp_file.path(),
+            "# Token file\nfirst_valid_token_32_characters_long\nsecond_valid_token_also_32_chars_long\n# Comment\n   \nthird_token_with_32_characters_exactly",
+        )
+        .unwrap();
+
+        // Set correct permissions
+        let mut perms = temp_file.as_file().metadata().unwrap().permissions();
+        perms.set_mode(0o600);
+        fs::set_permissions(temp_file.path(), perms).unwrap();
+
+        let result = load_tokens_from_file(temp_file.path()).unwrap();
+        assert_eq!(result.len(), 3);
+        assert_eq!(result[0], "first_valid_token_32_characters_long");
+        assert_eq!(result[1], "second_valid_token_also_32_chars_long");
+        assert_eq!(result[2], "third_token_with_32_characters_exactly");
+    }
+
+    #[test]
+    fn test_validate_for_broker_missing_token_files() {
+        let config = Config {
+            security: SecurityConfig {
+                client_tokens_file: None,
+                worker_tokens_file: None,
+            },
+            ..Default::default()
+        };
+
+        let result = config.validate_for_broker();
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("No client tokens file configured"));
+    }
+
+    #[test]
+    fn test_validate_for_client_missing_token_file() {
+        let config = Config {
+            client: ClientConfig { token_file: None },
+            ..Default::default()
+        };
+
+        let result = config.validate_for_client();
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("No client token file configured"));
+    }
+
+    #[test]
+    fn test_validate_for_worker_missing_token_file() {
+        let config = Config {
+            worker: WorkerConfig { token_file: None },
+            ..Default::default()
+        };
+
+        let result = config.validate_for_worker();
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("No worker token file configured"));
     }
 }

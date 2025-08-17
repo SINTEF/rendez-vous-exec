@@ -19,7 +19,7 @@ We observed that AI agents do not really care about security, unless you ask, re
    ```bash
    cargo build --release
    ./target/release/rendez-vous-exec gen-config --output config.toml
-   # Edit config.toml to set your secure tokens
+   # Set up secure token files (see Security Setup below)
    ```
 
 2. **Run (3 terminals):**
@@ -68,21 +68,52 @@ Client                  Broker                  Worker
 - Token-based authentication
 - Binary data support
 
-## Configuration
+## Security Setup
 
-Edit the generated `config.toml`:
+**IMPORTANT:** Tokens must be stored in separate files with secure permissions:
+
+```bash
+# Create token directories
+mkdir -p tokens
+
+# Generate broker validation tokens
+openssl rand -base64 32 > tokens/client.tokens
+openssl rand -base64 32 > tokens/worker.tokens
+
+# Generate client and worker authentication tokens  
+openssl rand -base64 32 > tokens/my-client.token
+openssl rand -base64 32 > tokens/my-worker.token
+
+# Set secure permissions (owner read/write only)
+chmod 0600 tokens/*.token*
+```
+
+Edit the generated `config.toml` to reference these files:
 
 ```toml
 [security]
-client_tokens = ["your-secure-client-token"]
-worker_tokens = ["your-secure-worker-token"]
+# Broker validation tokens (one per line in each file)
+client_tokens_file = "tokens/client.tokens"
+worker_tokens_file = "tokens/worker.tokens"
+
+[client]
+# Client authentication token
+token_file = "tokens/my-client.token"
+
+[worker]
+# Worker authentication token  
+token_file = "tokens/my-worker.token"
 
 # Optional: Restrict commands workers can run
 [exec]
 allowed_commands = ["/usr/bin/cat", "/usr/bin/echo", "/bin/sh"]
 ```
 
-**Security:** Client and worker tokens are separate. Empty `allowed_commands` allows all commands.
+**Security Notes:**
+- Token files must have 0600 permissions (owner read/write only)
+- Tokens must be at least 32 characters long
+- Client and worker tokens are separate from broker validation tokens
+- Empty `allowed_commands` allows all commands (insecure)
 
 ## Testing
 

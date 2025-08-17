@@ -15,9 +15,27 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+use subtle::ConstantTimeEq;
 use tokio::{net::TcpListener, sync::mpsc};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
+
+/// Helper function to get a human-readable role name for logging
+fn role_name(role: &Role) -> &'static str {
+    match role {
+        Role::Client => "client",
+        Role::Worker => "worker",
+    }
+}
+
+/// Helper function to mask tokens for logging (show first 8 chars + "...")
+fn mask_token(token: &str) -> String {
+    if token.len() <= 8 {
+        "*".repeat(token.len())
+    } else {
+        format!("{}...", &token[..8])
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct BrokerConfig {
@@ -77,11 +95,32 @@ impl BrokerState {
         }
     }
 
-    fn is_valid_token(&self, token: &str, role: &Role) -> bool {
-        match role {
-            Role::Client => self.config.client_tokens.contains(&token.to_string()),
-            Role::Worker => self.config.worker_tokens.contains(&token.to_string()),
+    fn is_valid_token(&self, token: &str, role: &Role, client_info: &str) -> bool {
+        let valid_tokens = match role {
+            Role::Client => &self.config.client_tokens,
+            Role::Worker => &self.config.worker_tokens,
+        };
+
+        // Use constant-time comparison to prevent timing attacks
+        for valid_token in valid_tokens {
+            if token.as_bytes().ct_eq(valid_token.as_bytes()).into() {
+                info!(
+                    "Authentication successful for {} {} (token: {}...)",
+                    role_name(role),
+                    client_info,
+                    mask_token(token)
+                );
+                return true;
+            }
         }
+
+        warn!(
+            "Authentication failed for {} {} (token: {}...)",
+            role_name(role),
+            client_info,
+            mask_token(token)
+        );
+        false
     }
 
     fn add_waiting_connection(&self, conn: PendingConnection) -> Option<PendingConnection> {
@@ -201,7 +240,12 @@ async fn handle_client_connection(
         .await
         .ok_or(StatusCode::UNAUTHORIZED)?;
 
-    if !state.is_valid_token(&token, &Role::Client) {
+    let client_info = headers
+        .get("user-agent")
+        .and_then(|ua| ua.to_str().ok())
+        .unwrap_or("unknown");
+
+    if !state.is_valid_token(&token, &Role::Client, client_info) {
         return Err(StatusCode::UNAUTHORIZED);
     }
 
@@ -228,7 +272,12 @@ async fn handle_worker_connection(
         .await
         .ok_or(StatusCode::UNAUTHORIZED)?;
 
-    if !state.is_valid_token(&token, &Role::Worker) {
+    let client_info = headers
+        .get("user-agent")
+        .and_then(|ua| ua.to_str().ok())
+        .unwrap_or("unknown");
+
+    if !state.is_valid_token(&token, &Role::Worker, client_info) {
         return Err(StatusCode::UNAUTHORIZED);
     }
 
@@ -477,17 +526,17 @@ mod tests {
         let state = BrokerState::new(config);
 
         // Test valid client token
-        assert!(state.is_valid_token("test_client_token", &Role::Client));
+        assert!(state.is_valid_token("test_client_token", &Role::Client, "test"));
         // Test invalid client token
-        assert!(!state.is_valid_token("invalid_token", &Role::Client));
+        assert!(!state.is_valid_token("invalid_token", &Role::Client, "test"));
         // Test valid worker token
-        assert!(state.is_valid_token("test_worker_token", &Role::Worker));
+        assert!(state.is_valid_token("test_worker_token", &Role::Worker, "test"));
         // Test invalid worker token
-        assert!(!state.is_valid_token("invalid_token", &Role::Worker));
+        assert!(!state.is_valid_token("invalid_token", &Role::Worker, "test"));
 
         // Test cross-role validation (client token for worker role)
-        assert!(!state.is_valid_token("test_client_token", &Role::Worker));
-        assert!(!state.is_valid_token("test_worker_token", &Role::Client));
+        assert!(!state.is_valid_token("test_client_token", &Role::Worker, "test"));
+        assert!(!state.is_valid_token("test_worker_token", &Role::Client, "test"));
     }
 
     #[test]

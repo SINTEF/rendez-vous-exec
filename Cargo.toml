@@ -29,6 +29,7 @@ uuid = { version = "1.18", features = ["v4"] }
 futures-util = "0.3"
 url = "2.5"
 bytes = "1.10"
+subtle = "2.6"
 
 [dev-dependencies]
 tempfile = "3.20"

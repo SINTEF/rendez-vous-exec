@@ -161,7 +161,13 @@ async fn main() {
                 process::exit(1);
             }
 
-            let mut broker_config = config.to_broker_config();
+            let mut broker_config = match config.to_broker_config() {
+                Ok(config) => config,
+                Err(e) => {
+                    error!("Failed to load broker configuration: {}", e);
+                    process::exit(1);
+                }
+            };
             if let Some(addr) = listen {
                 broker_config.listen_addr = addr;
             }
@@ -176,7 +182,13 @@ async fn main() {
             job_category,
         } => {
             let mut worker_config =
-                config.to_worker_config("rendez-vous-exec-worker/0.1.0".to_string());
+                match config.to_worker_config("rendez-vous-exec-worker/0.1.0".to_string()) {
+                    Ok(config) => config,
+                    Err(e) => {
+                        error!("Failed to create worker configuration: {}", e);
+                        process::exit(1);
+                    }
+                };
 
             if let Some(broker_url) = broker {
                 worker_config.broker_url = if broker_url.contains("/ws/worker") {
@@ -224,7 +236,13 @@ async fn main() {
             }
 
             let mut client_config =
-                config.to_client_config("rendez-vous-exec-client/0.1.0".to_string());
+                match config.to_client_config("rendez-vous-exec-client/0.1.0".to_string()) {
+                    Ok(config) => config,
+                    Err(e) => {
+                        error!("Failed to create client configuration: {}", e);
+                        process::exit(1);
+                    }
+                };
 
             if let Some(broker_url) = broker {
                 client_config.broker_url = if broker_url.contains("/ws/client") {
@@ -301,7 +319,13 @@ async fn main() {
             }
 
             let mut client_config =
-                config.to_client_config("rendez-vous-exec-client/0.1.0".to_string());
+                match config.to_client_config("rendez-vous-exec-client/0.1.0".to_string()) {
+                    Ok(config) => config,
+                    Err(e) => {
+                        error!("Failed to create client configuration: {}", e);
+                        process::exit(1);
+                    }
+                };
 
             if let Some(broker_url) = broker {
                 client_config.broker_url = if broker_url.contains("/ws/client") {

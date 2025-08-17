@@ -23,7 +23,7 @@ pub struct ServerConfig {
     pub listen_addr: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SecurityConfig {
     pub client_tokens: Vec<String>,
     pub worker_tokens: Vec<String>,
@@ -63,7 +63,6 @@ fn default_listen_addr() -> String {
     "0.0.0.0:8080".to_string()
 }
 
-
 fn default_pair_timeout_ms() -> u64 {
     30000
 }
@@ -71,7 +70,6 @@ fn default_pair_timeout_ms() -> u64 {
 fn default_broker_url() -> String {
     "ws://localhost:8080".to_string()
 }
-
 
 fn default_job_category() -> String {
     "compute".to_string()
@@ -81,15 +79,6 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             listen_addr: default_listen_addr(),
-        }
-    }
-}
-
-impl Default for SecurityConfig {
-    fn default() -> Self {
-        Self {
-            client_tokens: Vec::new(),
-            worker_tokens: Vec::new(),
         }
     }
 }

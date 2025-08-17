@@ -136,6 +136,11 @@ async fn main() {
 
     let result = match cli.command {
         Commands::Broker { listen } => {
+            if let Err(e) = config.validate_for_broker() {
+                error!("Broker configuration validation failed: {}", e);
+                process::exit(1);
+            }
+
             let mut broker_config = config.to_broker_config();
             if let Some(addr) = listen {
                 broker_config.listen_addr = addr;
@@ -169,6 +174,11 @@ async fn main() {
 
             if let Some(cat) = job_category {
                 worker_config.job_category = cat;
+            }
+
+            if let Err(e) = config.validate_for_worker() {
+                error!("Worker configuration validation failed: {}", e);
+                process::exit(1);
             }
 
             info!(
@@ -211,6 +221,11 @@ async fn main() {
 
             if let Some(cat) = job_category {
                 client_config.job_category = cat;
+            }
+
+            if let Err(e) = config.validate_for_client() {
+                error!("Client configuration validation failed: {}", e);
+                process::exit(1);
             }
 
             // Parse environment variables
@@ -288,6 +303,11 @@ async fn main() {
 
             if let Some(cat) = job_category {
                 client_config.job_category = cat;
+            }
+
+            if let Err(e) = config.validate_for_client() {
+                error!("Client configuration validation failed: {}", e);
+                process::exit(1);
             }
 
             // Parse environment variables

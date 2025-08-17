@@ -417,10 +417,13 @@ pub async fn run_broker(
     if config.worker_tokens.is_empty() {
         return Err("No worker tokens configured. Please add worker_tokens to your config file or set them via environment variables.".into());
     }
-    
-    info!("Broker configured with {} client tokens and {} worker tokens", 
-          config.client_tokens.len(), config.worker_tokens.len());
-    
+
+    info!(
+        "Broker configured with {} client tokens and {} worker tokens",
+        config.client_tokens.len(),
+        config.worker_tokens.len()
+    );
+
     let state = Arc::new(BrokerState::new(config.clone()));
 
     // Spawn cleanup task

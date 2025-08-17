@@ -46,7 +46,7 @@ pub async fn run_client(
     if config.token.is_empty() {
         return Err("No client token configured. Please set a token in your config file or via RENDEZ_VOUS_CLIENT_TOKEN environment variable.".into());
     }
-    
+
     info!("Starting client for category: {}", config.job_category);
 
     // Parse and modify URL to add query parameters

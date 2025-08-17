@@ -41,12 +41,16 @@ pub async fn run_worker(
     if config.token.is_empty() {
         return Err("No worker token configured. Please set a token in your config file or via RENDEZ_VOUS_WORKER_TOKEN environment variable.".into());
     }
-    
+
     info!("Starting worker for category: {}", config.job_category);
     if config.allowed_commands.is_empty() {
         warn!("Worker has no command restrictions - all commands are allowed. This is insecure!");
     } else {
-        info!("Worker allows {} commands: {:?}", config.allowed_commands.len(), config.allowed_commands);
+        info!(
+            "Worker allows {} commands: {:?}",
+            config.allowed_commands.len(),
+            config.allowed_commands
+        );
     }
 
     loop {
@@ -114,8 +118,13 @@ async fn connect_and_handle(
                         info!("Received spawn request: {:?}", spawn_msg.argv);
 
                         // Handle the spawn request directly in this function
-                        if let Err(e) =
-                            handle_spawn_request(spawn_msg, &config, &mut ws_sender, &mut ws_receiver).await
+                        if let Err(e) = handle_spawn_request(
+                            spawn_msg,
+                            config,
+                            &mut ws_sender,
+                            &mut ws_receiver,
+                        )
+                        .await
                         {
                             error!("Failed to handle spawn request: {}", e);
 
@@ -202,8 +211,13 @@ async fn handle_spawn_request(
     let args = &spawn_msg.argv[1..];
 
     // Validate command is allowed
-    if !config.allowed_commands.is_empty() && !is_command_allowed(program, &config.allowed_commands) {
-        return Err(format!("Command '{}' is not in allowed commands list: {:?}", program, config.allowed_commands).into());
+    if !config.allowed_commands.is_empty() && !is_command_allowed(program, &config.allowed_commands)
+    {
+        return Err(format!(
+            "Command '{}' is not in allowed commands list: {:?}",
+            program, config.allowed_commands
+        )
+        .into());
     }
 
     // Build command

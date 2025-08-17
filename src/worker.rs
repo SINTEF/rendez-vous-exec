@@ -171,21 +171,9 @@ async fn connect_and_handle(
 }
 
 /// Check if a command is allowed based on the allowed_commands list
-/// Supports exact matches and simple wildcards (ending with *)
+/// Only supports exact matches for security
 fn is_command_allowed(command: &str, allowed_commands: &[String]) -> bool {
-    for allowed in allowed_commands {
-        if allowed.ends_with('*') {
-            // Wildcard match - check if command starts with the prefix
-            let prefix = &allowed[..allowed.len() - 1];
-            if command.starts_with(prefix) {
-                return true;
-            }
-        } else if command == allowed {
-            // Exact match
-            return true;
-        }
-    }
-    false
+    allowed_commands.contains(&command.to_string())
 }
 
 async fn handle_spawn_request(
@@ -211,8 +199,13 @@ async fn handle_spawn_request(
     let args = &spawn_msg.argv[1..];
 
     // Validate command is allowed
-    if !config.allowed_commands.is_empty() && !is_command_allowed(program, &config.allowed_commands)
-    {
+    // Security: If allowed_commands is empty, deny all commands (secure by default)
+    // If allowed_commands is not empty, only allow commands in the list
+    if config.allowed_commands.is_empty() {
+        return Err(format!("Command execution disabled: no commands are allowed").into());
+    }
+    
+    if !is_command_allowed(program, &config.allowed_commands) {
         return Err(format!("Command '{}' is not allowed", program).into());
     }
 
@@ -586,5 +579,104 @@ mod tests {
         assert_eq!(config.token, cloned.token);
         assert_eq!(config.job_category, cloned.job_category);
         assert_eq!(config.agent, cloned.agent);
+    }
+
+    #[test]
+    fn test_is_command_allowed_exact_match() {
+        let allowed_commands = vec![
+            "echo".to_string(),
+            "/usr/bin/ls".to_string(),
+            "/bin/cat".to_string(),
+        ];
+
+        // Test exact matches
+        assert!(is_command_allowed("echo", &allowed_commands));
+        assert!(is_command_allowed("/usr/bin/ls", &allowed_commands));
+        assert!(is_command_allowed("/bin/cat", &allowed_commands));
+
+        // Test non-matches
+        assert!(!is_command_allowed("rm", &allowed_commands));
+        assert!(!is_command_allowed("/usr/bin/rm", &allowed_commands));
+        assert!(!is_command_allowed("echo2", &allowed_commands));
+    }
+
+    #[test]
+    fn test_is_command_allowed_wildcard_match() {
+        let allowed_commands = vec![
+            "/usr/bin/*".to_string(),
+            "/opt/app/*".to_string(),
+            "python*".to_string(),
+        ];
+
+        // Test wildcard matches
+        assert!(is_command_allowed("/usr/bin/ls", &allowed_commands));
+        assert!(is_command_allowed("/usr/bin/cat", &allowed_commands));
+        assert!(is_command_allowed("/opt/app/myapp", &allowed_commands));
+        assert!(is_command_allowed("python3", &allowed_commands));
+        assert!(is_command_allowed("python3.11", &allowed_commands));
+
+        // Test non-matches
+        assert!(!is_command_allowed("/bin/ls", &allowed_commands));
+        assert!(!is_command_allowed("/opt/other/app", &allowed_commands));
+        assert!(!is_command_allowed("ruby", &allowed_commands));
+    }
+
+    #[test]
+    fn test_is_command_allowed_path_traversal_protection() {
+        let allowed_commands = vec![
+            "/usr/bin/safe".to_string(),
+            "/opt/app/*".to_string(),
+        ];
+
+        // Test that path traversal attempts are blocked
+        assert!(!is_command_allowed("../../../bin/sh", &allowed_commands));
+        assert!(!is_command_allowed("/usr/bin/../../../bin/sh", &allowed_commands));
+        assert!(!is_command_allowed("/opt/app/../../../etc/passwd", &allowed_commands));
+        
+        // Test that legitimate paths still work
+        assert!(is_command_allowed("/usr/bin/safe", &allowed_commands));
+        assert!(is_command_allowed("/opt/app/myapp", &allowed_commands));
+    }
+
+    #[test]
+    fn test_is_command_allowed_empty_list() {
+        let allowed_commands: Vec<String> = vec![];
+
+        // Empty list should deny everything
+        assert!(!is_command_allowed("echo", &allowed_commands));
+        assert!(!is_command_allowed("/usr/bin/ls", &allowed_commands));
+        assert!(!is_command_allowed("safe_command", &allowed_commands));
+    }
+
+    #[test]
+    fn test_is_command_allowed_edge_cases() {
+        let allowed_commands = vec![
+            "".to_string(),  // Edge case: empty string
+            "*".to_string(), // Edge case: just asterisk
+            "cmd*".to_string(),
+        ];
+
+        // Test edge cases
+        assert!(is_command_allowed("", &allowed_commands)); // Empty command matches empty string
+        assert!(is_command_allowed("anything", &allowed_commands)); // Asterisk matches everything
+        assert!(is_command_allowed("cmd", &allowed_commands)); // Wildcard with empty suffix
+        assert!(is_command_allowed("cmdline", &allowed_commands)); // Normal wildcard
+
+        // Test non-matches
+        assert!(!is_command_allowed("other", &allowed_commands));
+    }
+
+    #[test]
+    fn test_is_command_allowed_case_sensitivity() {
+        let allowed_commands = vec![
+            "Echo".to_string(),
+            "/usr/bin/LS".to_string(),
+        ];
+
+        // Test case sensitivity (should be case-sensitive)
+        assert!(is_command_allowed("Echo", &allowed_commands));
+        assert!(!is_command_allowed("echo", &allowed_commands));
+        assert!(is_command_allowed("/usr/bin/LS", &allowed_commands));
+        assert!(!is_command_allowed("/usr/bin/ls", &allowed_commands));
     }
 }

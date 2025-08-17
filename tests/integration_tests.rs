@@ -77,9 +77,6 @@ async fn test_simple_echo_job() {
     // Give broker additional time to fully initialize WebSocket handlers
     tokio::time::sleep(Duration::from_millis(200)).await;
 
-    // Give broker additional time to fully initialize WebSocket handlers
-    tokio::time::sleep(Duration::from_millis(200)).await;
-
     let worker_config = WorkerConfig {
         broker_url: format!("ws://127.0.0.1:{}/ws/worker", port),
         token: "test_worker".to_string(),
@@ -158,7 +155,7 @@ async fn test_job_with_stdin_data() {
         token: "test_worker".to_string(),
         job_category: "stdin_test".to_string(),
         agent: "test-worker/1.0".to_string(),
-        allowed_commands: vec![], // Allow all commands for testing
+        allowed_commands: vec!["cat".to_string()], // Allow cat command for stdin testing
     };
 
     let client_config = ClientConfig {
@@ -225,7 +222,7 @@ async fn test_job_with_environment_variables() {
         token: "test_worker".to_string(),
         job_category: "env_test".to_string(),
         agent: "test-worker/1.0".to_string(),
-        allowed_commands: vec![], // Allow all commands for testing
+        allowed_commands: vec!["sh".to_string()], // Allow sh command for environment variable testing
     };
 
     let client_config = ClientConfig {
@@ -299,7 +296,7 @@ async fn test_job_with_working_directory() {
         token: "test_worker".to_string(),
         job_category: "cwd_test".to_string(),
         agent: "test-worker/1.0".to_string(),
-        allowed_commands: vec![], // Allow all commands for testing
+        allowed_commands: vec!["pwd".to_string()], // Allow pwd command for working directory testing
     };
 
     let client_config = ClientConfig {
@@ -366,7 +363,7 @@ async fn test_failing_command() {
         token: "test_worker".to_string(),
         job_category: "fail_test".to_string(),
         agent: "test-worker/1.0".to_string(),
-        allowed_commands: vec![], // Allow all commands for testing
+        allowed_commands: vec!["false".to_string()], // Allow false command for failure testing
     };
 
     let client_config = ClientConfig {
@@ -599,7 +596,7 @@ async fn test_command_not_found() {
         token: "test_worker".to_string(),
         job_category: "test".to_string(),
         agent: "test-worker/1.0".to_string(),
-        allowed_commands: vec![], // Allow all commands for testing
+        allowed_commands: vec!["nonexistent_command_12345".to_string()], // Allow nonexistent command for command not found testing
     };
 
     let client_config = ClientConfig {
@@ -667,7 +664,7 @@ async fn test_large_stdin_data() {
         token: "test_worker".to_string(),
         job_category: "large_data_test".to_string(),
         agent: "test-worker/1.0".to_string(),
-        allowed_commands: vec![], // Allow all commands for testing
+        allowed_commands: vec!["wc".to_string()], // Allow wc command for large data testing
     };
 
     let client_config = ClientConfig {
@@ -733,7 +730,7 @@ async fn test_command_with_stdout_and_stderr() {
         token: "test_worker".to_string(),
         job_category: "stderr_test".to_string(),
         agent: "test-worker/1.0".to_string(),
-        allowed_commands: vec![], // Allow all commands for testing
+        allowed_commands: vec!["sh".to_string()], // Allow sh command for stdout/stderr testing
     };
 
     let client_config = ClientConfig {
@@ -801,7 +798,7 @@ async fn test_empty_stdin() {
         token: "test_worker".to_string(),
         job_category: "empty_stdin_test".to_string(),
         agent: "test-worker/1.0".to_string(),
-        allowed_commands: vec![], // Allow all commands for testing
+        allowed_commands: vec!["cat".to_string()], // Allow cat command for empty stdin testing
     };
 
     let client_config = ClientConfig {
@@ -865,7 +862,7 @@ async fn test_binary_data_transmission() {
         token: "test_worker".to_string(),
         job_category: "binary_test".to_string(),
         agent: "test-worker/1.0".to_string(),
-        allowed_commands: vec![], // Allow all commands for testing
+        allowed_commands: vec!["cat".to_string()], // Allow cat command for binary data testing
     };
 
     let client_config = ClientConfig {
@@ -935,7 +932,7 @@ async fn test_multiple_workers_same_category() {
         token: "test_worker".to_string(),
         job_category: "multi_worker_test".to_string(),
         agent: "test-worker/1.0".to_string(),
-        allowed_commands: vec![], // Allow all commands for testing
+        allowed_commands: vec!["echo".to_string()], // Allow echo command for multi-worker testing
     };
 
     let worker2_config = WorkerConfig {
@@ -943,7 +940,7 @@ async fn test_multiple_workers_same_category() {
         token: "test_worker".to_string(),
         job_category: "multi_worker_test".to_string(),
         agent: "test-worker/1.0".to_string(),
-        allowed_commands: vec![], // Allow all commands for testing
+        allowed_commands: vec!["echo".to_string()], // Allow echo command for multi-worker testing
     };
 
     let worker1_task = tokio::spawn(async move { run_worker(worker1_config).await });
@@ -1009,7 +1006,7 @@ async fn test_long_running_process() {
         token: "test_worker".to_string(),
         job_category: "long_running_test".to_string(),
         agent: "test-worker/1.0".to_string(),
-        allowed_commands: vec![], // Allow all commands for testing
+        allowed_commands: vec!["sleep".to_string()], // Allow sleep command for long running testing
     };
 
     let client_config = ClientConfig {
@@ -1073,7 +1070,7 @@ async fn test_complex_command_with_pipes() {
         token: "test_worker".to_string(),
         job_category: "complex_test".to_string(),
         agent: "test-worker/1.0".to_string(),
-        allowed_commands: vec![], // Allow all commands for testing
+        allowed_commands: vec!["sh".to_string()], // Allow sh command for complex pipe testing
     };
 
     let client_config = ClientConfig {

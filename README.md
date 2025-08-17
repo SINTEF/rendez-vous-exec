@@ -2,6 +2,8 @@
 
 A tiny remote execution system over WebSockets that allows running processes on remote workers through a central broker.
 
+
+
 ## Quick Start
 
 Build and try it out:
@@ -43,7 +45,7 @@ Output: `Hello World`
 
 - **Real-time I/O**: Stream stdin/stdout/stderr in real-time
 - **Job Categories**: Workers handle specific job types (compute, gpu, etc.)
-- **Load Balancing**: Multiple workers per category  
+- **Load Balancing**: Multiple workers per category
 - **Binary Safe**: Full binary data support
 - **Simple Protocol**: WebSocket-based with readable control messages
 
@@ -135,7 +137,7 @@ export RENDEZ_VOUS_CLIENT_TOKEN="your-client-token"
 export RENDEZ_VOUS_WORKER_TOKEN="your-worker-token"
 ```
 
-**Important**: 
+**Important**:
 - Client and worker tokens are separate - they cannot be interchanged
 - Generate secure, unique tokens for production use
 - The broker, client, and worker will exit immediately if no valid tokens are configured
@@ -149,7 +151,7 @@ Workers can be configured to restrict which commands are allowed to be executed:
 # List of allowed commands - supports exact matches and wildcards
 allowed_commands = [
     "/usr/bin/cat",
-    "/usr/bin/echo", 
+    "/usr/bin/echo",
     "/usr/bin/python*",  # Allows /usr/bin/python, /usr/bin/python3, etc.
     "/bin/sh"
 ]

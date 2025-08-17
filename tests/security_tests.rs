@@ -432,7 +432,7 @@ async fn test_wildcard_allowed_command_works_correctly() {
 async fn test_large_stdin_data_handled_safely() {
     let (port, broker_task) = setup_test_broker().await;
 
-    let worker_config = create_worker_config(port, "secure_worker_token", "security_test", vec![]);
+    let worker_config = create_worker_config(port, "secure_worker_token", "security_test", vec!["wc".to_string()]);
     let worker_task = tokio::spawn(async move { run_worker(worker_config).await });
     tokio::time::sleep(Duration::from_millis(500)).await;
 
@@ -764,7 +764,7 @@ async fn test_concurrent_client_connections_handled_safely() {
 async fn test_binary_data_with_special_bytes() {
     let (port, broker_task) = setup_test_broker().await;
 
-    let worker_config = create_worker_config(port, "secure_worker_token", "binary_test", vec![]);
+    let worker_config = create_worker_config(port, "secure_worker_token", "binary_test", vec!["cat".to_string()]);
     let worker_task = tokio::spawn(async move { run_worker(worker_config).await });
     tokio::time::sleep(Duration::from_millis(500)).await;
 

@@ -37,6 +37,7 @@ impl CommandConfig {
         }
     }
 
+    #[cfg(test)]
     pub fn no_args(command: String) -> Self {
         Self {
             command,
@@ -112,7 +113,6 @@ impl WorkerConfig {
             Vec::new()
         }
     }
-
 }
 
 pub async fn run_worker(
@@ -337,7 +337,6 @@ fn validate_command_execution(
 
     Ok(())
 }
-
 
 async fn handle_spawn_request(
     spawn_msg: SpawnMessage,

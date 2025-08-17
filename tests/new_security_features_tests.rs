@@ -9,6 +9,13 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
+/// Helper function to create a CommandConfig that doesn't allow arguments
+fn command_config_no_args(command: String) -> CommandConfig {
+    let mut config = CommandConfig::new(command);
+    config.allow_args = false;
+    config
+}
+
 /// Helper function to find an available port
 fn find_available_port() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -74,7 +81,7 @@ async fn test_command_config_no_args_enforcement() {
         job_category: "no_args_test".to_string(),
         agent: "new-security-test-worker/1.0".to_string(),
         exec: ExecConfig {
-            allowed_commands: vec![CommandConfig::no_args("ls".to_string())],
+            allowed_commands: vec![command_config_no_args("ls".to_string())],
             default_env: HashMap::new(),
             working_directory: None,
             allow_client_env: true,
@@ -123,7 +130,7 @@ async fn test_command_config_no_args_allows_without_args() {
         job_category: "no_args_test".to_string(),
         agent: "new-security-test-worker/1.0".to_string(),
         exec: ExecConfig {
-            allowed_commands: vec![CommandConfig::no_args("pwd".to_string())],
+            allowed_commands: vec![command_config_no_args("pwd".to_string())],
             default_env: HashMap::new(),
             working_directory: None,
             allow_client_env: true,

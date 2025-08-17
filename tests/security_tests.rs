@@ -75,7 +75,6 @@ fn create_worker_config(
     }
 }
 
-
 /// Create a test client config
 fn create_client_config(port: u16, token: &str, job_category: &str) -> ClientConfig {
     ClientConfig {

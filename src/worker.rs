@@ -2,7 +2,7 @@ use crate::protocol::{
     ControlMessage, DataMessage, ErrorMessage, ExitMessage, HelloMessage, Message, Role,
     SpawnMessage,
 };
-use anyhow::{anyhow, Context, Result};
+use anyhow::{bail, Context, Result};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -119,7 +119,7 @@ impl WorkerConfig {
 pub async fn run_worker(config: WorkerConfig) -> Result<()> {
     // Validate token is configured
     if config.token.is_empty() {
-        return Err(anyhow!("No worker token configured. Please set a token in your config file or via RENDEZ_VOUS_WORKER_TOKEN environment variable."));
+        bail!("No worker token configured. Please set a token in your config file or via RENDEZ_VOUS_WORKER_TOKEN environment variable.");
     }
 
     info!("Starting worker for category: {}", config.job_category);

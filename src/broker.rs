@@ -1,5 +1,5 @@
 use crate::protocol::{ErrorMessage, Role};
-use anyhow::{anyhow, Result};
+use anyhow::{bail, Result};
 use axum::extract::ws::Message as WsMessage;
 use axum::{
     extract::{ws::WebSocket, Query, State, WebSocketUpgrade},
@@ -411,10 +411,10 @@ async fn handle_websocket_connection(
 pub async fn run_broker(config: BrokerConfig) -> Result<()> {
     // Validate configuration
     if config.client_tokens.is_empty() {
-        return Err(anyhow!("No client tokens configured. Please add client_tokens to your config file or set them via environment variables."));
+        bail!("No client tokens configured. Please add client_tokens to your config file or set them via environment variables.");
     }
     if config.worker_tokens.is_empty() {
-        return Err(anyhow!("No worker tokens configured. Please add worker_tokens to your config file or set them via environment variables."));
+        bail!("No worker tokens configured. Please add worker_tokens to your config file or set them via environment variables.");
     }
 
     info!(

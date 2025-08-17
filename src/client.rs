@@ -1,7 +1,7 @@
 use crate::protocol::{
     ControlMessage, DataMessage, ExitMessage, HelloMessage, Message, Role, SpawnMessage,
 };
-use anyhow::{anyhow, Result};
+use anyhow::{bail, Result};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use std::{
@@ -48,7 +48,7 @@ pub struct JobRequest {
 pub async fn run_client(config: ClientConfig, job: JobRequest) -> Result<i32> {
     // Validate token is configured
     if config.token.is_empty() {
-        return Err(anyhow!("No client token configured. Please set a token in your config file or via RENDEZ_VOUS_CLIENT_TOKEN environment variable."));
+        bail!("No client token configured. Please set a token in your config file or via RENDEZ_VOUS_CLIENT_TOKEN environment variable.");
     }
 
     info!("Starting client for category: {}", config.job_category);
@@ -103,7 +103,7 @@ pub async fn run_client(config: ClientConfig, job: JobRequest) -> Result<i32> {
                 }
                 Ok(Message::Control(ControlMessage::Error(error))) => {
                     error!("Broker error: {}", error.message);
-                    return Err(anyhow!(error.message));
+                    bail!(error.message);
                 }
                 Ok(msg) => {
                     debug!("Unexpected message while waiting for worker: {:?}", msg);
@@ -120,7 +120,7 @@ pub async fn run_client(config: ClientConfig, job: JobRequest) -> Result<i32> {
     }
 
     if !worker_connected {
-        return Err(anyhow!("Failed to connect to worker"));
+        bail!("Failed to connect to worker");
     }
 
     // Send spawn request
@@ -293,7 +293,7 @@ pub async fn run_client(config: ClientConfig, job: JobRequest) -> Result<i32> {
                                 }
                                 Ok(Message::Control(ControlMessage::Error(error))) => {
                                     error!("Worker error: {}", error.message);
-                                    return Err(anyhow!(error.message));
+                                    bail!(error.message);
                                 }
                                 Ok(msg) => {
                                     debug!("Received other message: {:?}", msg);
@@ -384,7 +384,7 @@ pub async fn run_interactive_client(
                 }
                 Ok(Message::Control(ControlMessage::Error(error))) => {
                     error!("Broker error: {}", error.message);
-                    return Err(anyhow!(error.message));
+                    bail!(error.message);
                 }
                 Ok(msg) => {
                     debug!("Unexpected message while waiting for worker: {:?}", msg);
@@ -401,7 +401,7 @@ pub async fn run_interactive_client(
     }
 
     if !worker_connected {
-        return Err(anyhow!("Failed to connect to worker"));
+        bail!("Failed to connect to worker");
     }
 
     // Send spawn request
@@ -495,7 +495,7 @@ pub async fn run_interactive_client(
                                 }
                                 Ok(Message::Control(ControlMessage::Error(error))) => {
                                     error!("Worker error: {}", error.message);
-                                    return Err(anyhow!(error.message));
+                                    bail!(error.message);
                                 }
                                 Ok(msg) => {
                                     debug!("Received other message: {:?}", msg);

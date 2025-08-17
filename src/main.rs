@@ -357,7 +357,7 @@ async fn main() {
                 }
                 Err(e) => {
                     error!("Failed to generate config: {}", e);
-                    Err(anyhow::anyhow!("Failed to generate config: {}", e))
+                    process::exit(1);
                 }
             }
         }

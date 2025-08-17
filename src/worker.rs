@@ -19,15 +19,17 @@ pub struct WorkerConfig {
     pub token: String,
     pub job_category: String,
     pub agent: String,
+    pub allowed_commands: Vec<String>,
 }
 
 impl Default for WorkerConfig {
     fn default() -> Self {
         Self {
             broker_url: "ws://localhost:8080/ws/worker".to_string(),
-            token: "w_dev_local".to_string(),
+            token: String::new(),
             job_category: "compute".to_string(),
             agent: "rendez-vous-exec-worker/0.1.0".to_string(),
+            allowed_commands: Vec::new(),
         }
     }
 }
@@ -35,7 +37,17 @@ impl Default for WorkerConfig {
 pub async fn run_worker(
     config: WorkerConfig,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // Validate token is configured
+    if config.token.is_empty() {
+        return Err("No worker token configured. Please set a token in your config file or via RENDEZ_VOUS_WORKER_TOKEN environment variable.".into());
+    }
+    
     info!("Starting worker for category: {}", config.job_category);
+    if config.allowed_commands.is_empty() {
+        warn!("Worker has no command restrictions - all commands are allowed. This is insecure!");
+    } else {
+        info!("Worker allows {} commands: {:?}", config.allowed_commands.len(), config.allowed_commands);
+    }
 
     loop {
         match connect_and_handle(&config).await {
@@ -103,7 +115,7 @@ async fn connect_and_handle(
 
                         // Handle the spawn request directly in this function
                         if let Err(e) =
-                            handle_spawn_request(spawn_msg, &mut ws_sender, &mut ws_receiver).await
+                            handle_spawn_request(spawn_msg, &config, &mut ws_sender, &mut ws_receiver).await
                         {
                             error!("Failed to handle spawn request: {}", e);
 
@@ -149,8 +161,27 @@ async fn connect_and_handle(
     Ok(())
 }
 
+/// Check if a command is allowed based on the allowed_commands list
+/// Supports exact matches and simple wildcards (ending with *)
+fn is_command_allowed(command: &str, allowed_commands: &[String]) -> bool {
+    for allowed in allowed_commands {
+        if allowed.ends_with('*') {
+            // Wildcard match - check if command starts with the prefix
+            let prefix = &allowed[..allowed.len() - 1];
+            if command.starts_with(prefix) {
+                return true;
+            }
+        } else if command == allowed {
+            // Exact match
+            return true;
+        }
+    }
+    false
+}
+
 async fn handle_spawn_request(
     spawn_msg: SpawnMessage,
+    config: &WorkerConfig,
     ws_sender: &mut futures_util::stream::SplitSink<
         tokio_tungstenite::WebSocketStream<
             tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
@@ -169,6 +200,11 @@ async fn handle_spawn_request(
 
     let program = &spawn_msg.argv[0];
     let args = &spawn_msg.argv[1..];
+
+    // Validate command is allowed
+    if !config.allowed_commands.is_empty() && !is_command_allowed(program, &config.allowed_commands) {
+        return Err(format!("Command '{}' is not in allowed commands list: {:?}", program, config.allowed_commands).into());
+    }
 
     // Build command
     let mut cmd = Command::new(program);
@@ -364,9 +400,10 @@ mod tests {
     fn test_worker_config_default() {
         let config = WorkerConfig::default();
         assert_eq!(config.broker_url, "ws://localhost:8080/ws/worker");
-        assert_eq!(config.token, "w_dev_local");
+        assert_eq!(config.token, ""); // No default token for security
         assert_eq!(config.job_category, "compute");
         assert_eq!(config.agent, "rendez-vous-exec-worker/0.1.0");
+        assert!(config.allowed_commands.is_empty()); // No default commands for security
     }
 
     #[test]
@@ -376,6 +413,7 @@ mod tests {
             token: "custom_token".to_string(),
             job_category: "gpu".to_string(),
             agent: "custom-worker/2.0".to_string(),
+            allowed_commands: vec![],
         };
 
         assert_eq!(config.broker_url, "wss://example.com/ws/worker");
@@ -530,6 +568,7 @@ mod tests {
             token: "test_token".to_string(),
             job_category: "test".to_string(),
             agent: "test/1.0".to_string(),
+            allowed_commands: vec![],
         };
 
         let cloned = config.clone();

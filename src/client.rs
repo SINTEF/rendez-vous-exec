@@ -23,7 +23,7 @@ impl Default for ClientConfig {
     fn default() -> Self {
         Self {
             broker_url: "ws://localhost:8080/ws/client".to_string(),
-            token: "c_dev_local".to_string(),
+            token: String::new(),
             job_category: "compute".to_string(),
             agent: "rendez-vous-exec-client/0.1.0".to_string(),
         }
@@ -42,6 +42,11 @@ pub async fn run_client(
     config: ClientConfig,
     job: JobRequest,
 ) -> Result<i32, Box<dyn std::error::Error + Send + Sync>> {
+    // Validate token is configured
+    if config.token.is_empty() {
+        return Err("No client token configured. Please set a token in your config file or via RENDEZ_VOUS_CLIENT_TOKEN environment variable.".into());
+    }
+    
     info!("Starting client for category: {}", config.job_category);
 
     // Parse and modify URL to add query parameters
@@ -404,7 +409,7 @@ mod tests {
     fn test_client_config_default() {
         let config = ClientConfig::default();
         assert_eq!(config.broker_url, "ws://localhost:8080/ws/client");
-        assert_eq!(config.token, "c_dev_local");
+        assert_eq!(config.token, ""); // No default token for security
         assert_eq!(config.job_category, "compute");
         assert_eq!(config.agent, "rendez-vous-exec-client/0.1.0");
     }

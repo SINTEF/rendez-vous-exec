@@ -19,17 +19,19 @@ cargo build --release
 
 **Terminal 2 - Start a Worker:**
 ```bash
+export RENDEZ_VOUS_WORKER_TOKEN="your-worker-token-here"
 ./target/release/rendez-vous-exec worker \
     --broker ws://localhost:8080 \
-    --token w_dev_local \
+    --token $RENDEZ_VOUS_WORKER_TOKEN \
     --job-category test
 ```
 
 **Terminal 3 - Run a Client Job:**
 ```bash
+export RENDEZ_VOUS_CLIENT_TOKEN="your-client-token-here"
 echo "Hello World" | ./target/release/rendez-vous-exec client \
     --broker ws://localhost:8080 \
-    --token c_dev_local \
+    --token $RENDEZ_VOUS_CLIENT_TOKEN \
     --job-category test \
     --stdin \
     cat
@@ -67,16 +69,17 @@ Client                  Broker                  Worker
 
 ```bash
 # Simple command
+export RENDEZ_VOUS_CLIENT_TOKEN="your-client-token-here"
 ./target/release/rendez-vous-exec client \
     --broker ws://localhost:8080 \
-    --token c_dev_local \
+    --token $RENDEZ_VOUS_CLIENT_TOKEN \
     --job-category test \
     echo "Hello, World!"
 
 # With environment and working directory
 ./target/release/rendez-vous-exec client \
     --broker ws://localhost:8080 \
-    --token c_dev_local \
+    --token $RENDEZ_VOUS_CLIENT_TOKEN \
     --job-category test \
     --env PATH=/usr/bin \
     --cwd /tmp \
@@ -86,9 +89,10 @@ Client                  Broker                  Worker
 ### Interactive Shell
 
 ```bash
+export RENDEZ_VOUS_CLIENT_TOKEN="your-client-token-here"
 ./target/release/rendez-vous-exec interactive \
     --broker ws://localhost:8080 \
-    --token c_dev_local \
+    --token $RENDEZ_VOUS_CLIENT_TOKEN \
     --job-category test \
     bash
 ```
@@ -104,11 +108,59 @@ Generate and customize config:
 
 ## Authentication
 
-Default tokens (testing only):
-- **Client**: `c_dev_local`  
-- **Worker**: `w_dev_local`
+**Security Notice**: This system requires proper token configuration. No default tokens are provided for security.
 
-For production, generate secure tokens in your config file. Client and worker tokens are separate - they cannot be interchanged.
+### Token Configuration
+
+Tokens can be configured in two ways:
+
+1. **Via Configuration File:**
+```toml
+[security]
+client_tokens = ["secure-client-token-1", "secure-client-token-2"]
+worker_tokens = ["secure-worker-token-1", "secure-worker-token-2"]
+
+[broker]
+token = "your-client-or-worker-token"
+```
+
+2. **Via Environment Variables:**
+```bash
+# For broker configuration
+export RENDEZ_VOUS_CLIENT_TOKENS="token1,token2,token3"
+export RENDEZ_VOUS_WORKER_TOKENS="worker1,worker2"
+
+# For client/worker usage
+export RENDEZ_VOUS_CLIENT_TOKEN="your-client-token"
+export RENDEZ_VOUS_WORKER_TOKEN="your-worker-token"
+```
+
+**Important**: 
+- Client and worker tokens are separate - they cannot be interchanged
+- Generate secure, unique tokens for production use
+- The broker, client, and worker will exit immediately if no valid tokens are configured
+
+### Command Security
+
+Workers can be configured to restrict which commands are allowed to be executed:
+
+```toml
+[exec]
+# List of allowed commands - supports exact matches and wildcards
+allowed_commands = [
+    "/usr/bin/cat",
+    "/usr/bin/echo", 
+    "/usr/bin/python*",  # Allows /usr/bin/python, /usr/bin/python3, etc.
+    "/bin/sh"
+]
+```
+
+**Security Notes:**
+
+- If `allowed_commands` is empty, all commands are allowed (insecure)
+- Use absolute paths for better security
+- Wildcards (*) are supported at the end of command paths
+- Workers log warnings when operating without command restrictions
 
 ## Protocol
 

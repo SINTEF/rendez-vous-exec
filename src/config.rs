@@ -25,9 +25,7 @@ pub struct ServerConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SecurityConfig {
-    #[serde(default = "default_client_tokens")]
     pub client_tokens: Vec<String>,
-    #[serde(default = "default_worker_tokens")]
     pub worker_tokens: Vec<String>,
 }
 
@@ -41,7 +39,6 @@ pub struct LimitsConfig {
 pub struct BrokerConnectionConfig {
     #[serde(default = "default_broker_url")]
     pub url: String,
-    #[serde(default = "default_token")]
     pub token: String,
 }
 
@@ -56,6 +53,9 @@ pub struct ExecConfig {
     #[serde(default)]
     pub env: HashMap<String, String>,
     pub cwd: Option<String>,
+    /// List of allowed commands for this worker. Empty means all commands allowed (insecure).
+    #[serde(default)]
+    pub allowed_commands: Vec<String>,
 }
 
 // Default value functions
@@ -63,13 +63,6 @@ fn default_listen_addr() -> String {
     "0.0.0.0:8080".to_string()
 }
 
-fn default_client_tokens() -> Vec<String> {
-    vec!["c_dev_local".to_string()]
-}
-
-fn default_worker_tokens() -> Vec<String> {
-    vec!["w_dev_local".to_string()]
-}
 
 fn default_pair_timeout_ms() -> u64 {
     30000
@@ -79,9 +72,6 @@ fn default_broker_url() -> String {
     "ws://localhost:8080".to_string()
 }
 
-fn default_token() -> String {
-    "dev_token".to_string()
-}
 
 fn default_job_category() -> String {
     "compute".to_string()
@@ -98,8 +88,8 @@ impl Default for ServerConfig {
 impl Default for SecurityConfig {
     fn default() -> Self {
         Self {
-            client_tokens: default_client_tokens(),
-            worker_tokens: default_worker_tokens(),
+            client_tokens: Vec::new(),
+            worker_tokens: Vec::new(),
         }
     }
 }
@@ -116,7 +106,7 @@ impl Default for BrokerConnectionConfig {
     fn default() -> Self {
         Self {
             url: default_broker_url(),
-            token: default_token(),
+            token: String::new(),
         }
     }
 }
@@ -136,6 +126,33 @@ impl Config {
         let content = std::fs::read_to_string(path)?;
         let config: Config = toml::from_str(&content)?;
         Ok(config)
+    }
+
+    /// Validate the configuration for broker usage
+    pub fn validate_for_broker(&self) -> Result<(), String> {
+        if self.security.client_tokens.is_empty() {
+            return Err("No client tokens configured. Please add client_tokens to your config file or set them via environment variables.".to_string());
+        }
+        if self.security.worker_tokens.is_empty() {
+            return Err("No worker tokens configured. Please add worker_tokens to your config file or set them via environment variables.".to_string());
+        }
+        Ok(())
+    }
+
+    /// Validate the configuration for client usage
+    pub fn validate_for_client(&self) -> Result<(), String> {
+        if self.broker.token.is_empty() {
+            return Err("No client token configured. Please set a token in your config file or via RENDEZ_VOUS_CLIENT_TOKEN environment variable.".to_string());
+        }
+        Ok(())
+    }
+
+    /// Validate the configuration for worker usage
+    pub fn validate_for_worker(&self) -> Result<(), String> {
+        if self.broker.token.is_empty() {
+            return Err("No worker token configured. Please set a token in your config file or via RENDEZ_VOUS_WORKER_TOKEN environment variable.".to_string());
+        }
+        Ok(())
     }
 
     pub fn save_to_file<P: AsRef<Path>>(
@@ -170,6 +187,7 @@ impl Config {
             token: self.broker.token.clone(),
             job_category: self.job.job_category.clone(),
             agent,
+            allowed_commands: self.exec.allowed_commands.clone(),
         }
     }
 
@@ -202,11 +220,11 @@ mod tests {
         let config = Config::default();
         assert_eq!(config.server.listen_addr, "0.0.0.0:8080");
         assert_eq!(config.job.job_category, "compute");
-        assert!(!config.security.client_tokens.is_empty());
-        assert!(!config.security.worker_tokens.is_empty());
+        assert!(config.security.client_tokens.is_empty()); // No default tokens for security
+        assert!(config.security.worker_tokens.is_empty()); // No default tokens for security
         assert_eq!(config.limits.pair_timeout_ms, 30000);
         assert_eq!(config.broker.url, "ws://localhost:8080");
-        assert_eq!(config.broker.token, "dev_token");
+        assert_eq!(config.broker.token, ""); // No default token for security
     }
 
     #[test]
@@ -218,8 +236,8 @@ mod tests {
     #[test]
     fn test_security_config_default() {
         let security_config = SecurityConfig::default();
-        assert_eq!(security_config.client_tokens, vec!["c_dev_local"]);
-        assert_eq!(security_config.worker_tokens, vec!["w_dev_local"]);
+        assert!(security_config.client_tokens.is_empty()); // No default tokens for security
+        assert!(security_config.worker_tokens.is_empty()); // No default tokens for security
     }
 
     #[test]
@@ -232,7 +250,7 @@ mod tests {
     fn test_broker_connection_config_default() {
         let broker_config = BrokerConnectionConfig::default();
         assert_eq!(broker_config.url, "ws://localhost:8080");
-        assert_eq!(broker_config.token, "dev_token");
+        assert_eq!(broker_config.token, ""); // No default token for security
     }
 
     #[test]
@@ -286,6 +304,7 @@ mod tests {
             exec: ExecConfig {
                 env: [("PATH".to_string(), "/usr/bin".to_string())].into(),
                 cwd: Some("/tmp".to_string()),
+                allowed_commands: vec!["/usr/bin/echo".to_string()],
             },
         };
 
@@ -516,10 +535,10 @@ job_category = "custom"
         assert_eq!(config.job.job_category, "custom");
 
         // Default values should be applied
-        assert_eq!(config.security.client_tokens, vec!["c_dev_local"]);
-        assert_eq!(config.security.worker_tokens, vec!["w_dev_local"]);
+        assert!(config.security.client_tokens.is_empty()); // No default tokens for security
+        assert!(config.security.worker_tokens.is_empty()); // No default tokens for security
         assert_eq!(config.limits.pair_timeout_ms, 30000);
         assert_eq!(config.broker.url, "ws://localhost:8080");
-        assert_eq!(config.broker.token, "dev_token");
+        assert_eq!(config.broker.token, ""); // No default token for security
     }
 }

@@ -30,8 +30,8 @@ impl Default for BrokerConfig {
     fn default() -> Self {
         Self {
             listen_addr: "0.0.0.0:8080".to_string(),
-            client_tokens: vec!["c_dev_local".to_string()],
-            worker_tokens: vec!["w_dev_local".to_string()],
+            client_tokens: Vec::new(),
+            worker_tokens: Vec::new(),
             pair_timeout_ms: 30000,
         }
     }
@@ -410,6 +410,17 @@ async fn handle_websocket_connection(
 pub async fn run_broker(
     config: BrokerConfig,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // Validate configuration
+    if config.client_tokens.is_empty() {
+        return Err("No client tokens configured. Please add client_tokens to your config file or set them via environment variables.".into());
+    }
+    if config.worker_tokens.is_empty() {
+        return Err("No worker tokens configured. Please add worker_tokens to your config file or set them via environment variables.".into());
+    }
+    
+    info!("Broker configured with {} client tokens and {} worker tokens", 
+          config.client_tokens.len(), config.worker_tokens.len());
+    
     let state = Arc::new(BrokerState::new(config.clone()));
 
     // Spawn cleanup task
@@ -453,8 +464,8 @@ mod tests {
     fn test_broker_config_default() {
         let config = BrokerConfig::default();
         assert_eq!(config.listen_addr, "0.0.0.0:8080");
-        assert_eq!(config.client_tokens, vec!["c_dev_local"]);
-        assert_eq!(config.worker_tokens, vec!["w_dev_local"]);
+        assert!(config.client_tokens.is_empty()); // No default tokens for security
+        assert!(config.worker_tokens.is_empty()); // No default tokens for security
         assert_eq!(config.pair_timeout_ms, 30000);
     }
 

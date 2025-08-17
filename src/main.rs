@@ -9,6 +9,17 @@ use std::{collections::HashMap, process};
 use tracing::{error, info, Level};
 use tracing_subscriber::FmtSubscriber;
 
+fn parse_log_level(log_level_str: &str) -> Level {
+    match log_level_str.to_lowercase().as_str() {
+        "trace" => Level::TRACE,
+        "debug" => Level::DEBUG,
+        "info" => Level::INFO,
+        "warn" => Level::WARN,
+        "error" => Level::ERROR,
+        _ => Level::INFO,
+    }
+}
+
 #[derive(Parser)]
 #[command(name = "rendez-vous-exec")]
 #[command(about = "A small remote exec over WebSockets")]
@@ -21,9 +32,9 @@ struct Cli {
     #[arg(short, long)]
     config: Option<String>,
 
-    /// Log level
-    #[arg(long, default_value = "info")]
-    log_level: String,
+    /// Log level (trace, debug, info, warn, error)
+    #[arg(long)]
+    log_level: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -66,6 +77,9 @@ enum Commands {
         /// Read stdin and send to process
         #[arg(long)]
         stdin: bool,
+        /// Enable verbose logging (info level)
+        #[arg(short, long)]
+        verbose: bool,
         /// Command and arguments
         #[arg(last = true)]
         command: Vec<String>,
@@ -87,6 +101,9 @@ enum Commands {
         /// Environment variables (KEY=VALUE)
         #[arg(long, value_name = "KEY=VALUE")]
         env: Vec<String>,
+        /// Enable verbose logging (info level)
+        #[arg(short, long)]
+        verbose: bool,
         /// Command and arguments
         #[arg(last = true)]
         command: Vec<String>,
@@ -103,18 +120,25 @@ enum Commands {
 async fn main() {
     let cli = Cli::parse();
 
-    // Initialize logging
-    let log_level = match cli.log_level.to_lowercase().as_str() {
-        "trace" => Level::TRACE,
-        "debug" => Level::DEBUG,
-        "info" => Level::INFO,
-        "warn" => Level::WARN,
-        "error" => Level::ERROR,
-        _ => Level::INFO,
+    // Determine log level based on command and flags
+    let log_level = match &cli.command {
+        Commands::Client { verbose, .. } | Commands::Interactive { verbose, .. } => {
+            if let Some(level) = &cli.log_level {
+                parse_log_level(level)
+            } else if *verbose {
+                Level::INFO
+            } else {
+                Level::ERROR // Default for client modes
+            }
+        }
+        _ => {
+            // Broker, Worker, GenConfig default to info
+            parse_log_level(cli.log_level.as_deref().unwrap_or("info"))
+        }
     };
 
+    // Initialize logging
     let subscriber = FmtSubscriber::builder().with_max_level(log_level).finish();
-
     tracing::subscriber::set_global_default(subscriber).expect("setting default subscriber failed");
 
     // Load configuration
@@ -191,6 +215,7 @@ async fn main() {
             cwd,
             env,
             stdin,
+            verbose: _,
             command,
         } => {
             if command.is_empty() {
@@ -267,6 +292,7 @@ async fn main() {
             job_category,
             cwd,
             env,
+            verbose: _,
             command,
         } => {
             if command.is_empty() {

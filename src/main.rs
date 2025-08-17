@@ -237,8 +237,8 @@ async fn main() {
 
             // Signal real-time stdin streaming if requested
             let stdin_data = if stdin {
-                // Use empty vector to signal real-time stdin streaming
-                Some(Vec::new())
+                // Use special marker to signal real-time stdin streaming
+                Some(client::REALTIME_STDIN_MARKER.to_vec())
             } else {
                 None
             };

@@ -19,7 +19,7 @@ token = "def"
 job_category = "compute"
 
 [exec]
-allowed_commands = ["cat", "sha256sum"]
+allowed_commands = ["cat", "sha256sum", "rev", "stockfish"]
 command_configs = []
 allow_client_env = false
 allow_client_cwd = false

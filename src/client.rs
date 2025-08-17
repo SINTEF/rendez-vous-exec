@@ -12,6 +12,10 @@ use tokio_tungstenite::{connect_async, tungstenite::Message as WsMessage};
 use tracing::{debug, error, info, warn};
 use url::Url;
 
+// Special marker to signal real-time stdin streaming mode
+// This unique sequence would never appear in normal user data
+pub const REALTIME_STDIN_MARKER: &[u8] = b"\x00REALTIME_STDIN_MARKER\x00";
+
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
     pub broker_url: String,
@@ -141,8 +145,8 @@ pub async fn run_client(
 
     // Handle stdin data - either pre-loaded data or real-time streaming
     let (stdin_task_handle, mut stdin_rx) = if let Some(stdin_data) = job.stdin_data {
-        if stdin_data.is_empty() {
-            // Empty vector signals real-time stdin streaming
+        if stdin_data == REALTIME_STDIN_MARKER {
+            // Marker signals real-time stdin streaming
             let (stdin_tx, stdin_rx) = tokio::sync::mpsc::unbounded_channel::<WsMessage>();
 
             // Spawn task to read from stdin in real-time
@@ -174,6 +178,13 @@ pub async fn run_client(
             });
 
             (Some(stdin_task), Some(stdin_rx))
+        } else if stdin_data.is_empty() {
+            // Empty stdin data - just send EOF immediately
+            let eof_msg = ControlMessage::StdinEof;
+            ws_sender.send(eof_msg.to_ws_message()?).await?;
+            debug!("Sent stdin EOF for empty stdin data");
+
+            (None, None)
         } else {
             // Pre-loaded stdin data - send it immediately
             // Maximum chunk size for data without newlines (64KB)

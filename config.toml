@@ -1,0 +1,27 @@
+[server]
+listen_addr = "0.0.0.0:8080"
+
+[security]
+client_tokens = ["abc"]
+worker_tokens = ["def"]
+
+[limits]
+pair_timeout_ms = 30000
+
+[broker]
+url = "ws://localhost:8080"
+token = "abc"
+
+[worker]
+token = "def"
+
+[job]
+job_category = "compute"
+
+[exec]
+allowed_commands = ["cat", "sha256sum"]
+command_configs = []
+allow_client_env = false
+allow_client_cwd = false
+
+[exec.env]

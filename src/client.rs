@@ -139,65 +139,164 @@ pub async fn run_client(
     ws_sender.send(spawn_msg.to_ws_message()?).await?;
     info!("Sent spawn request: {:?}", job.argv);
 
-    // Send stdin data if provided
-    if let Some(stdin_data) = job.stdin_data {
-        if !stdin_data.is_empty() {
-            let stdin_msg = DataMessage::Stdin(Bytes::from(stdin_data));
-            ws_sender.send(stdin_msg.to_ws_message()).await?;
-            debug!("Sent stdin data");
-        }
+    // Handle stdin data - either pre-loaded data or real-time streaming
+    let (stdin_task_handle, mut stdin_rx) = if let Some(stdin_data) = job.stdin_data {
+        if stdin_data.is_empty() {
+            // Empty vector signals real-time stdin streaming
+            let (stdin_tx, stdin_rx) = tokio::sync::mpsc::unbounded_channel::<WsMessage>();
 
-        // Send stdin EOF
-        let eof_msg = ControlMessage::StdinEof;
-        ws_sender.send(eof_msg.to_ws_message()?).await?;
-        debug!("Sent stdin EOF");
-    }
+            // Spawn task to read from stdin in real-time
+            let stdin_task = tokio::spawn(async move {
+                let mut stdin = BufReader::new(tokio::io::stdin());
+                let mut buffer = Vec::new();
 
-    // Handle output and wait for exit
-    let mut exit_code = 0;
-    while let Some(msg_result) = ws_receiver.next().await {
-        match msg_result {
-            Ok(ws_msg) => {
-                match Message::from_ws_message(ws_msg) {
-                    Ok(Message::Data(DataMessage::Stdout(data))) => {
-                        io::stdout().write_all(&data)?;
-                        io::stdout().flush()?;
-                    }
-                    Ok(Message::Data(DataMessage::Stderr(data))) => {
-                        io::stderr().write_all(&data)?;
-                        io::stderr().flush()?;
-                    }
-                    Ok(Message::Control(ControlMessage::Exit(exit_msg))) => {
-                        debug!("Received exit message: {:?}", exit_msg);
-                        match exit_msg {
-                            ExitMessage::Exited { code } => {
-                                info!("Process exited with code: {}", code);
-                                exit_code = code;
-                            }
-                            ExitMessage::Signaled { signal } => {
-                                info!("Process terminated by signal: {}", signal);
-                                exit_code = 128; // Convention for signal termination
-                            }
+                loop {
+                    match stdin.read_until(b'\n', &mut buffer).await {
+                        Ok(0) => {
+                            // EOF reached
+                            let eof_msg = ControlMessage::StdinEof;
+                            let _ = stdin_tx.send(eof_msg.to_ws_message().unwrap());
+                            break;
                         }
+                        Ok(_) => {
+                            let stdin_msg = DataMessage::Stdin(Bytes::copy_from_slice(&buffer));
+                            if stdin_tx.send(stdin_msg.to_ws_message()).is_err() {
+                                break;
+                            }
+                            buffer.clear();
+                        }
+                        Err(e) => {
+                            error!("Failed to read from stdin: {}", e);
+                            break;
+                        }
+                    }
+                }
+            });
+
+            (Some(stdin_task), Some(stdin_rx))
+        } else {
+            // Pre-loaded stdin data - send it immediately
+            // Maximum chunk size for data without newlines (64KB)
+            const MAX_CHUNK_SIZE: usize = 65536;
+
+            // Split data by lines and send each line separately
+            let data_str = String::from_utf8_lossy(&stdin_data);
+            let data_string = data_str.to_string();
+            let mut remaining_data = data_string.as_str();
+
+            while !remaining_data.is_empty() {
+                if let Some(newline_pos) = remaining_data.find('\n') {
+                    // Send line including the newline character
+                    let line = &remaining_data[..=newline_pos];
+                    let stdin_msg = DataMessage::Stdin(Bytes::from(line.to_string()));
+                    ws_sender.send(stdin_msg.to_ws_message()).await?;
+                    debug!("Sent stdin line: {:?}", line.trim_end());
+                    remaining_data = &remaining_data[newline_pos + 1..];
+                } else {
+                    // Handle remaining data without newlines by chunking
+                    if remaining_data.len() <= MAX_CHUNK_SIZE {
+                        // Send remaining data if it's smaller than chunk size
+                        let stdin_msg = DataMessage::Stdin(Bytes::from(remaining_data.to_string()));
+                        ws_sender.send(stdin_msg.to_ws_message()).await?;
+                        debug!("Sent remaining stdin data: {} bytes", remaining_data.len());
                         break;
-                    }
-                    Ok(Message::Control(ControlMessage::Error(error))) => {
-                        error!("Worker error: {}", error.message);
-                        return Err(error.message.into());
-                    }
-                    Ok(msg) => {
-                        debug!("Received other message: {:?}", msg);
-                    }
-                    Err(e) => {
-                        warn!("Failed to parse message: {}", e);
+                    } else {
+                        // Send data in chunks to avoid memory issues
+                        let chunk = &remaining_data[..MAX_CHUNK_SIZE];
+                        let stdin_msg = DataMessage::Stdin(Bytes::from(chunk.to_string()));
+                        ws_sender.send(stdin_msg.to_ws_message()).await?;
+                        debug!("Sent stdin chunk: {} bytes", chunk.len());
+                        remaining_data = &remaining_data[MAX_CHUNK_SIZE..];
                     }
                 }
             }
-            Err(e) => {
-                error!("WebSocket error: {}", e);
-                break;
+
+            // Send stdin EOF for pre-loaded data
+            let eof_msg = ControlMessage::StdinEof;
+            ws_sender.send(eof_msg.to_ws_message()?).await?;
+            debug!("Sent stdin EOF");
+
+            (None, None)
+        }
+    } else {
+        // No stdin data at all
+        (None, None)
+    };
+
+    // Handle output and wait for exit
+    let mut exit_code = 0;
+    loop {
+        tokio::select! {
+            // Forward stdin messages if we have real-time streaming
+            stdin_msg = async {
+                match stdin_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => futures_util::future::pending().await
+                }
+            } => {
+                if let Some(msg) = stdin_msg {
+                    if let Err(e) = ws_sender.send(msg).await {
+                        error!("Failed to send stdin: {}", e);
+                        break;
+                    }
+                }
+            }
+
+            // Handle incoming WebSocket messages
+            msg_result = ws_receiver.next() => {
+                if let Some(msg_result) = msg_result {
+                    match msg_result {
+                        Ok(ws_msg) => {
+                            match Message::from_ws_message(ws_msg) {
+                                Ok(Message::Data(DataMessage::Stdout(data))) => {
+                                    io::stdout().write_all(&data)?;
+                                    io::stdout().flush()?;
+                                }
+                                Ok(Message::Data(DataMessage::Stderr(data))) => {
+                                    io::stderr().write_all(&data)?;
+                                    io::stderr().flush()?;
+                                }
+                                Ok(Message::Control(ControlMessage::Exit(exit_msg))) => {
+                                    debug!("Received exit message: {:?}", exit_msg);
+                                    match exit_msg {
+                                        ExitMessage::Exited { code } => {
+                                            info!("Process exited with code: {}", code);
+                                            exit_code = code;
+                                        }
+                                        ExitMessage::Signaled { signal } => {
+                                            info!("Process terminated by signal: {}", signal);
+                                            exit_code = 128; // Convention for signal termination
+                                        }
+                                    }
+                                    break;
+                                }
+                                Ok(Message::Control(ControlMessage::Error(error))) => {
+                                    error!("Worker error: {}", error.message);
+                                    return Err(error.message.into());
+                                }
+                                Ok(msg) => {
+                                    debug!("Received other message: {:?}", msg);
+                                }
+                                Err(e) => {
+                                    warn!("Failed to parse message: {}", e);
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            error!("WebSocket error: {}", e);
+                            break;
+                        }
+                    }
+                } else {
+                    break;
+                }
             }
         }
+    }
+
+    // Clean up stdin task if it was spawned
+    if let Some(task) = stdin_task_handle {
+        task.abort();
     }
 
     Ok(exit_code)

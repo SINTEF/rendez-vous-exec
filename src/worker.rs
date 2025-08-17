@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::process::Stdio;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::Command,
     time::Duration,
 };
@@ -417,11 +417,14 @@ async fn handle_spawn_request(
 
     // Get handles to stdin/stdout/stderr
     let mut child_stdin = Some(child.stdin.take().unwrap());
-    let mut child_stdout = child.stdout.take().unwrap();
-    let mut child_stderr = child.stderr.take().unwrap();
+    let child_stdout = child.stdout.take().unwrap();
+    let child_stderr = child.stderr.take().unwrap();
 
-    let mut stdout_buffer = vec![0u8; 8192];
-    let mut stderr_buffer = vec![0u8; 8192];
+    // Create buffered readers for line-by-line reading
+    let mut stdout_reader = BufReader::new(child_stdout);
+    let mut stderr_reader = BufReader::new(child_stderr);
+    let mut stdout_line = String::new();
+    let mut stderr_line = String::new();
 
     // Main processing loop - handle everything in one place
     loop {
@@ -437,6 +440,11 @@ async fn handle_spawn_request(
                                     if let Some(ref mut stdin) = child_stdin {
                                         if let Err(e) = stdin.write_all(&data).await {
                                             error!("Failed to write to stdin: {}", e);
+                                            break;
+                                        }
+                                        // Immediately flush stdin to ensure data reaches the child process
+                                        if let Err(e) = stdin.flush().await {
+                                            error!("Failed to flush stdin: {}", e);
                                             break;
                                         }
                                     }
@@ -496,19 +504,22 @@ async fn handle_spawn_request(
                 }
             }
 
-            // Read from stdout
-            stdout_result = child_stdout.read(&mut stdout_buffer) => {
+            // Read from stdout line by line
+            stdout_result = stdout_reader.read_line(&mut stdout_line) => {
                 match stdout_result {
                     Ok(0) => {
                         debug!("Stdout EOF reached");
                         // Continue - process might still be running and stderr might have data
                     }
-                    Ok(n) => {
-                        debug!("Read {} bytes from stdout", n);
-                        let data_msg = DataMessage::Stdout(Bytes::copy_from_slice(&stdout_buffer[..n]));
-                        if let Err(e) = ws_sender.send(data_msg.to_ws_message()).await {
-                            error!("Failed to send stdout data: {}", e);
-                            break;
+                    Ok(_) => {
+                        if !stdout_line.is_empty() {
+                            debug!("Read stdout line: {:?}", stdout_line.trim_end());
+                            let data_msg = DataMessage::Stdout(Bytes::from(stdout_line.clone()));
+                            if let Err(e) = ws_sender.send(data_msg.to_ws_message()).await {
+                                error!("Failed to send stdout data: {}", e);
+                                break;
+                            }
+                            stdout_line.clear();
                         }
                     }
                     Err(e) => {
@@ -518,19 +529,22 @@ async fn handle_spawn_request(
                 }
             }
 
-            // Read from stderr
-            stderr_result = child_stderr.read(&mut stderr_buffer) => {
+            // Read from stderr line by line
+            stderr_result = stderr_reader.read_line(&mut stderr_line) => {
                 match stderr_result {
                     Ok(0) => {
                         debug!("Stderr EOF reached");
                         // Continue - process might still be running and stdout might have data
                     }
-                    Ok(n) => {
-                        debug!("Read {} bytes from stderr", n);
-                        let data_msg = DataMessage::Stderr(Bytes::copy_from_slice(&stderr_buffer[..n]));
-                        if let Err(e) = ws_sender.send(data_msg.to_ws_message()).await {
-                            error!("Failed to send stderr data: {}", e);
-                            break;
+                    Ok(_) => {
+                        if !stderr_line.is_empty() {
+                            debug!("Read stderr line: {:?}", stderr_line.trim_end());
+                            let data_msg = DataMessage::Stderr(Bytes::from(stderr_line.clone()));
+                            if let Err(e) = ws_sender.send(data_msg.to_ws_message()).await {
+                                error!("Failed to send stderr data: {}", e);
+                                break;
+                            }
+                            stderr_line.clear();
                         }
                     }
                     Err(e) => {

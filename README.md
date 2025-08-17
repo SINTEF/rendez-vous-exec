@@ -42,11 +42,17 @@ Client                  Broker                  Worker
   |                       |       (WSS/HTTPS)    |
   |                       |                       |
   |-- Job Request ------->|-- Relay Job -------->|
-  |-- stdin data -------->|-- Relay stdin ------>|
-  |                       |<-- stdout/stderr ----|
-  |<-- stdout/stderr -----|                       |
+  |-- stdin line -------->|-- Relay stdin ------>|-- flush stdin -->
+  |                       |<-- stdout line ------|<-- line buffered -
+  |<-- stdout line -------|                       |
+  |                       |<-- stderr line ------|<-- line buffered -
+  |<-- stderr line -------|                       |
   |<-- Exit Status -------|<-- Exit Status ------|
 ```
+
+**Real-time Line Streaming**: stdin/stdout/stderr are processed line-by-line for immediate feedback.
+- **stdin**: Sent and flushed immediately on each line/write
+- **stdout/stderr**: Buffered line reading with immediate transmission
 
 ## Features
 

@@ -5,11 +5,7 @@ mod protocol;
 mod worker;
 
 use clap::{Parser, Subcommand};
-use std::{
-    collections::HashMap,
-    io::{self, Read},
-    process,
-};
+use std::{collections::HashMap, process};
 use tracing::{error, info, Level};
 use tracing_subscriber::FmtSubscriber;
 
@@ -239,16 +235,10 @@ async fn main() {
                 }
             }
 
-            // Read stdin if requested
+            // Signal real-time stdin streaming if requested
             let stdin_data = if stdin {
-                let mut buffer = Vec::new();
-                match io::stdin().read_to_end(&mut buffer) {
-                    Ok(_) => Some(buffer),
-                    Err(e) => {
-                        error!("Failed to read stdin: {}", e);
-                        process::exit(1);
-                    }
-                }
+                // Use empty vector to signal real-time stdin streaming
+                Some(Vec::new())
             } else {
                 None
             };

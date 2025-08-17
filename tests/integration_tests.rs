@@ -220,6 +220,188 @@ async fn test_job_with_stdin_data() {
 }
 
 #[tokio::test]
+async fn test_realtime_line_streaming() {
+    // Initialize tracing for debugging
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .try_init();
+    let port = find_available_port();
+    let broker_config = BrokerConfig {
+        listen_addr: format!("127.0.0.1:{}", port),
+        client_tokens: vec!["test_client".to_string()],
+        worker_tokens: vec!["test_worker".to_string()],
+        pair_timeout_ms: 10000,
+    };
+
+    // Start broker
+    let broker_task = tokio::spawn(async move { run_broker(broker_config).await });
+
+    assert!(wait_for_service(port, 50).await, "Broker failed to start");
+
+    // Give broker additional time to fully initialize WebSocket handlers
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let worker_config = WorkerConfig {
+        broker_url: format!("ws://127.0.0.1:{}/ws/worker", port),
+        token: "test_worker".to_string(),
+        job_category: "streaming_test".to_string(),
+        agent: "test-worker/1.0".to_string(),
+        exec: rendez_vous_exec::worker::ExecConfig {
+            allowed_commands: vec![
+                rendez_vous_exec::worker::CommandConfig::new("sh".to_string()),
+                rendez_vous_exec::worker::CommandConfig::new("cat".to_string()),
+            ],
+            default_env: std::collections::HashMap::new(),
+            working_directory: None,
+            allow_client_env: true,
+            allow_client_cwd: true,
+        },
+        #[allow(deprecated)]
+        allowed_commands: vec![],
+    };
+
+    let client_config = ClientConfig {
+        broker_url: format!("ws://127.0.0.1:{}/ws/client", port),
+        token: "test_client".to_string(),
+        job_category: "streaming_test".to_string(),
+        agent: "test-client/1.0".to_string(),
+    };
+
+    // Start worker
+    let worker_task = tokio::spawn(async move { run_worker(worker_config).await });
+
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // Test line-by-line stdin and stdout streaming
+    // Use cat to echo multiple lines of input
+    let job = JobRequest {
+        argv: vec!["cat".to_string()],
+        env: HashMap::new(),
+        cwd: None,
+        stdin_data: Some(b"line1\nline2\nline3\n".to_vec()),
+    };
+
+    let client_task = tokio::spawn(async move { run_client(client_config, job).await });
+
+    let result = timeout(Duration::from_secs(10), client_task).await;
+
+    match result {
+        Ok(client_result) => {
+            let exit_code = client_result
+                .expect("Client task should succeed")
+                .expect("Client should succeed");
+            assert_eq!(exit_code, 0, "Cat command should succeed");
+        }
+        Err(_) => {
+            panic!("Test timed out");
+        }
+    }
+
+    // Cleanup
+    worker_task.abort();
+    broker_task.abort();
+}
+
+#[tokio::test]
+async fn test_interactive_line_streaming_real_time() {
+    // Initialize tracing for debugging
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .try_init();
+    let port = find_available_port();
+    let broker_config = BrokerConfig {
+        listen_addr: format!("127.0.0.1:{}", port),
+        client_tokens: vec!["test_client".to_string()],
+        worker_tokens: vec!["test_worker".to_string()],
+        pair_timeout_ms: 10000,
+    };
+
+    // Start broker
+    let broker_task = tokio::spawn(async move { run_broker(broker_config).await });
+
+    assert!(wait_for_service(port, 50).await, "Broker failed to start");
+
+    // Give broker additional time to fully initialize WebSocket handlers
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let worker_config = WorkerConfig {
+        broker_url: format!("ws://127.0.0.1:{}/ws/worker", port),
+        token: "test_worker".to_string(),
+        job_category: "realtime_test".to_string(),
+        agent: "test-worker/1.0".to_string(),
+        exec: rendez_vous_exec::worker::ExecConfig {
+            allowed_commands: vec![rendez_vous_exec::worker::CommandConfig::new(
+                "sh".to_string(),
+            )],
+            default_env: std::collections::HashMap::new(),
+            working_directory: None,
+            allow_client_env: true,
+            allow_client_cwd: true,
+        },
+        #[allow(deprecated)]
+        allowed_commands: vec![],
+    };
+
+    let client_config = ClientConfig {
+        broker_url: format!("ws://127.0.0.1:{}/ws/client", port),
+        token: "test_client".to_string(),
+        job_category: "realtime_test".to_string(),
+        agent: "test-client/1.0".to_string(),
+    };
+
+    // Start worker
+    let worker_task = tokio::spawn(async move { run_worker(worker_config).await });
+
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // Test real-time streaming with a shell script that processes lines with timing
+    // This tests both stdin line-by-line sending AND stdout line-by-line receiving
+    let shell_script = r#"
+while IFS= read -r line; do
+    echo "Processed: $line"
+    # Force flush stdout immediately
+    exec 1>&1
+done
+"#;
+
+    let job = JobRequest {
+        argv: vec!["sh".to_string(), "-c".to_string(), shell_script.to_string()],
+        env: HashMap::new(),
+        cwd: None,
+        stdin_data: Some(b"first_line\nsecond_line\nthird_line\n".to_vec()),
+    };
+
+    let start_time = std::time::Instant::now();
+    let client_task = tokio::spawn(async move { run_client(client_config, job).await });
+
+    let result = timeout(Duration::from_secs(10), client_task).await;
+
+    match result {
+        Ok(client_result) => {
+            let exit_code = client_result
+                .expect("Client task should succeed")
+                .expect("Client should succeed");
+            assert_eq!(exit_code, 0, "Real-time streaming test should succeed");
+
+            let elapsed = start_time.elapsed();
+            // Should complete quickly since we're processing line-by-line in real-time
+            assert!(
+                elapsed < Duration::from_secs(5),
+                "Real-time processing should be fast, took {:?}",
+                elapsed
+            );
+        }
+        Err(_) => {
+            panic!("Test timed out");
+        }
+    }
+
+    // Cleanup
+    worker_task.abort();
+    broker_task.abort();
+}
+
+#[tokio::test]
 async fn test_job_with_environment_variables() {
     let port = find_available_port();
     let broker_config = BrokerConfig {

@@ -4,6 +4,8 @@ use crate::protocol::{
 };
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::process::Stdio;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -14,12 +16,64 @@ use tokio_tungstenite::{connect_async, tungstenite::Message as WsMessage};
 use tracing::{debug, error, info, warn};
 use url::Url;
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandConfig {
+    pub command: String,
+    #[serde(default = "default_allow_args")]
+    pub allow_args: bool,
+    #[serde(default)]
+    pub allowed_args: Option<Vec<String>>,
+    #[serde(default)]
+    pub max_args: Option<usize>,
+}
+
+impl CommandConfig {
+    pub fn new(command: String) -> Self {
+        Self {
+            command,
+            allow_args: true,
+            allowed_args: None,
+            max_args: None,
+        }
+    }
+
+    pub fn no_args(command: String) -> Self {
+        Self {
+            command,
+            allow_args: false,
+            allowed_args: None,
+            max_args: None,
+        }
+    }
+}
+
+fn default_allow_args() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ExecConfig {
+    #[serde(default)]
+    pub allowed_commands: Vec<CommandConfig>,
+    #[serde(default)]
+    pub default_env: HashMap<String, String>,
+    #[serde(default)]
+    pub working_directory: Option<String>,
+    #[serde(default)]
+    pub allow_client_env: bool,
+    #[serde(default)]
+    pub allow_client_cwd: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct WorkerConfig {
     pub broker_url: String,
     pub token: String,
     pub job_category: String,
     pub agent: String,
+    pub exec: ExecConfig,
+    // Backward compatibility - will be deprecated
+    #[deprecated(note = "Use exec.allowed_commands instead")]
     pub allowed_commands: Vec<String>,
 }
 
@@ -30,9 +84,35 @@ impl Default for WorkerConfig {
             token: String::new(),
             job_category: "compute".to_string(),
             agent: "rendez-vous-exec-worker/0.1.0".to_string(),
+            exec: ExecConfig::default(),
+            #[allow(deprecated)]
             allowed_commands: Vec::new(),
         }
     }
+}
+
+impl WorkerConfig {
+    /// Get effective command configurations, merging new and legacy config
+    pub fn get_effective_commands(&self) -> Vec<CommandConfig> {
+        if !self.exec.allowed_commands.is_empty() {
+            // Use new configuration
+            self.exec.allowed_commands.clone()
+        } else if !{
+            #[allow(deprecated)]
+            self.allowed_commands.is_empty()
+        } {
+            // Use legacy configuration for backward compatibility
+            #[allow(deprecated)]
+            self.allowed_commands
+                .iter()
+                .map(|cmd| CommandConfig::new(cmd.clone()))
+                .collect()
+        } else {
+            // No commands allowed
+            Vec::new()
+        }
+    }
+
 }
 
 pub async fn run_worker(
@@ -44,14 +124,45 @@ pub async fn run_worker(
     }
 
     info!("Starting worker for category: {}", config.job_category);
-    if config.allowed_commands.is_empty() {
-        warn!("Worker has no command restrictions - all commands are allowed. This is insecure!");
+
+    let effective_commands = config.get_effective_commands();
+    if effective_commands.is_empty() {
+        warn!("Worker has no commands configured - all execution will be denied for security");
     } else {
+        info!("Worker allows {} commands:", effective_commands.len());
+        for cmd_config in &effective_commands {
+            if cmd_config.allow_args {
+                if let Some(ref allowed_args) = cmd_config.allowed_args {
+                    info!(
+                        "  {} (args: specific whitelist: {:?})",
+                        cmd_config.command, allowed_args
+                    );
+                } else if let Some(max_args) = cmd_config.max_args {
+                    info!("  {} (args: max {})", cmd_config.command, max_args);
+                } else {
+                    info!("  {} (args: unrestricted)", cmd_config.command);
+                }
+            } else {
+                info!("  {} (no args allowed)", cmd_config.command);
+            }
+        }
+    }
+
+    // Log execution environment settings
+    if !config.exec.default_env.is_empty() {
         info!(
-            "Worker allows {} commands: {:?}",
-            config.allowed_commands.len(),
-            config.allowed_commands
+            "Worker sets {} environment variables",
+            config.exec.default_env.len()
         );
+    }
+    if let Some(ref cwd) = config.exec.working_directory {
+        info!("Worker uses fixed working directory: {}", cwd);
+    }
+    if !config.exec.allow_client_env {
+        info!("Client environment variables are blocked");
+    }
+    if !config.exec.allow_client_cwd {
+        info!("Client working directory changes are blocked");
     }
 
     loop {
@@ -171,11 +282,62 @@ async fn connect_and_handle(
     Ok(())
 }
 
-/// Check if a command is allowed based on the allowed_commands list
-/// Only supports exact matches for security
-fn is_command_allowed(command: &str, allowed_commands: &[String]) -> bool {
-    allowed_commands.contains(&command.to_string())
+/// Check if a command is allowed based on CommandConfig
+fn find_command_config<'a>(
+    command: &str,
+    allowed_commands: &'a [CommandConfig],
+) -> Option<&'a CommandConfig> {
+    allowed_commands
+        .iter()
+        .find(|cmd_config| cmd_config.command == command)
 }
+
+/// Validate command and arguments according to security policy
+fn validate_command_execution(
+    command: &str,
+    args: &[String],
+    command_configs: &[CommandConfig],
+) -> Result<(), String> {
+    // Find command configuration
+    let cmd_config = find_command_config(command, command_configs)
+        .ok_or_else(|| format!("Command '{}' is not allowed", command))?;
+
+    // Check if arguments are allowed
+    if !cmd_config.allow_args && !args.is_empty() {
+        return Err(format!(
+            "Command '{}' does not allow arguments, but {} were provided",
+            command,
+            args.len()
+        ));
+    }
+
+    // Check argument count limit
+    if let Some(max_args) = cmd_config.max_args {
+        if args.len() > max_args {
+            return Err(format!(
+                "Command '{}' allows maximum {} arguments, but {} were provided",
+                command,
+                max_args,
+                args.len()
+            ));
+        }
+    }
+
+    // Check argument whitelist
+    if let Some(ref allowed_args) = cmd_config.allowed_args {
+        for arg in args {
+            if !allowed_args.contains(arg) {
+                return Err(format!(
+                    "Argument '{}' is not allowed for command '{}'",
+                    arg, command
+                ));
+            }
+        }
+    }
+
+    Ok(())
+}
+
 
 async fn handle_spawn_request(
     spawn_msg: SpawnMessage,
@@ -199,17 +361,17 @@ async fn handle_spawn_request(
     let program = &spawn_msg.argv[0];
     let args = &spawn_msg.argv[1..];
 
-    // Validate command is allowed
-    // Security: If allowed_commands is empty, deny all commands (secure by default)
-    // If allowed_commands is not empty, only allow commands in the list
-    if config.allowed_commands.is_empty() {
-        return Err("Command execution disabled: no commands are allowed"
-            .to_string()
-            .into());
+    // Get effective command configurations
+    let effective_commands = config.get_effective_commands();
+
+    // Validate command is allowed (secure by default)
+    if effective_commands.is_empty() {
+        return Err("Command execution disabled: no commands are configured".into());
     }
 
-    if !is_command_allowed(program, &config.allowed_commands) {
-        return Err(format!("Command '{}' is not allowed", program).into());
+    // Validate command and arguments using new security policy
+    if let Err(error) = validate_command_execution(program, args, &effective_commands) {
+        return Err(error.into());
     }
 
     // Build command
@@ -219,14 +381,35 @@ async fn handle_spawn_request(
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
 
-    // Set environment variables
-    for (key, value) in &spawn_msg.env {
+    // Set environment variables (worker-controlled security)
+    // 1. Start with worker's default environment
+    for (key, value) in &config.exec.default_env {
         cmd.env(key, value);
     }
 
-    // Set working directory
-    if let Some(cwd) = &spawn_msg.cwd {
-        cmd.current_dir(cwd);
+    // 2. Optionally allow client environment variables
+    if config.exec.allow_client_env {
+        for (key, value) in &spawn_msg.env {
+            cmd.env(key, value);
+        }
+    } else if !spawn_msg.env.is_empty() {
+        debug!(
+            "Ignoring {} client environment variables (not allowed)",
+            spawn_msg.env.len()
+        );
+    }
+
+    // Set working directory (worker-controlled security)
+    if let Some(ref worker_cwd) = config.exec.working_directory {
+        // Worker has configured a fixed working directory
+        cmd.current_dir(worker_cwd);
+    } else if config.exec.allow_client_cwd {
+        // Worker allows client to set working directory
+        if let Some(cwd) = &spawn_msg.cwd {
+            cmd.current_dir(cwd);
+        }
+    } else if spawn_msg.cwd.is_some() {
+        debug!("Ignoring client working directory request (not allowed)");
     }
 
     // Spawn the process
@@ -409,7 +592,7 @@ mod tests {
         assert_eq!(config.token, ""); // No default token for security
         assert_eq!(config.job_category, "compute");
         assert_eq!(config.agent, "rendez-vous-exec-worker/0.1.0");
-        assert!(config.allowed_commands.is_empty()); // No default commands for security
+        assert!(config.exec.allowed_commands.is_empty()); // No default commands for security
     }
 
     #[test]
@@ -419,6 +602,8 @@ mod tests {
             token: "custom_token".to_string(),
             job_category: "gpu".to_string(),
             agent: "custom-worker/2.0".to_string(),
+            exec: ExecConfig::default(),
+            #[allow(deprecated)]
             allowed_commands: vec![],
         };
 
@@ -574,6 +759,8 @@ mod tests {
             token: "test_token".to_string(),
             job_category: "test".to_string(),
             agent: "test/1.0".to_string(),
+            exec: ExecConfig::default(),
+            #[allow(deprecated)]
             allowed_commands: vec![],
         };
 
@@ -585,103 +772,157 @@ mod tests {
     }
 
     #[test]
-    fn test_is_command_allowed_exact_match() {
-        let allowed_commands = vec![
-            "echo".to_string(),
-            "/usr/bin/ls".to_string(),
-            "/bin/cat".to_string(),
+    fn test_validate_command_execution_exact_match() {
+        let command_configs = vec![
+            CommandConfig::new("echo".to_string()),
+            CommandConfig::new("/usr/bin/ls".to_string()),
+            CommandConfig::new("/bin/cat".to_string()),
         ];
 
-        // Test exact matches
-        assert!(is_command_allowed("echo", &allowed_commands));
-        assert!(is_command_allowed("/usr/bin/ls", &allowed_commands));
-        assert!(is_command_allowed("/bin/cat", &allowed_commands));
+        // Test exact matches with arguments (should pass)
+        assert!(
+            validate_command_execution("echo", &["hello".to_string()], &command_configs).is_ok()
+        );
+        assert!(
+            validate_command_execution("/usr/bin/ls", &["-l".to_string()], &command_configs)
+                .is_ok()
+        );
+        assert!(validate_command_execution(
+            "/bin/cat",
+            &["file.txt".to_string()],
+            &command_configs
+        )
+        .is_ok());
 
         // Test non-matches
-        assert!(!is_command_allowed("rm", &allowed_commands));
-        assert!(!is_command_allowed("/usr/bin/rm", &allowed_commands));
-        assert!(!is_command_allowed("echo2", &allowed_commands));
+        assert!(validate_command_execution("rm", &[], &command_configs).is_err());
+        assert!(validate_command_execution("/usr/bin/rm", &[], &command_configs).is_err());
+        assert!(validate_command_execution("echo2", &[], &command_configs).is_err());
     }
 
     #[test]
-    fn test_is_command_allowed_no_wildcard_support() {
-        let allowed_commands = vec![
-            "/usr/bin/ls".to_string(),
-            "/opt/app/myapp".to_string(),
-            "python3".to_string(),
+    fn test_command_config_no_args() {
+        let command_configs = vec![
+            CommandConfig::no_args("/usr/bin/ls".to_string()),
+            CommandConfig::no_args("/opt/app/myapp".to_string()),
         ];
 
-        // Test exact matches
-        assert!(is_command_allowed("/usr/bin/ls", &allowed_commands));
-        assert!(is_command_allowed("/opt/app/myapp", &allowed_commands));
-        assert!(is_command_allowed("python3", &allowed_commands));
+        // Test commands without arguments (should pass)
+        assert!(validate_command_execution("/usr/bin/ls", &[], &command_configs).is_ok());
+        assert!(validate_command_execution("/opt/app/myapp", &[], &command_configs).is_ok());
 
-        // Test non-matches (including what would be wildcard matches)
-        assert!(!is_command_allowed("/usr/bin/cat", &allowed_commands));
-        assert!(!is_command_allowed("/opt/app/other", &allowed_commands));
-        assert!(!is_command_allowed("python3.11", &allowed_commands));
-        assert!(!is_command_allowed("/bin/ls", &allowed_commands));
-        assert!(!is_command_allowed("ruby", &allowed_commands));
+        // Test commands with arguments (should fail)
+        assert!(
+            validate_command_execution("/usr/bin/ls", &["-l".to_string()], &command_configs)
+                .is_err()
+        );
+        assert!(validate_command_execution(
+            "/opt/app/myapp",
+            &["arg".to_string()],
+            &command_configs
+        )
+        .is_err());
+
+        // Test non-matches
+        assert!(validate_command_execution("/usr/bin/cat", &[], &command_configs).is_err());
+        assert!(validate_command_execution("ruby", &[], &command_configs).is_err());
     }
 
     #[test]
-    fn test_is_command_allowed_exact_paths_only() {
-        let allowed_commands = vec!["/usr/bin/safe".to_string(), "/opt/app/myapp".to_string()];
+    fn test_command_config_argument_whitelist() {
+        let mut cmd_config = CommandConfig::new("/usr/bin/python3".to_string());
+        cmd_config.allowed_args = Some(vec!["script.py".to_string(), "-v".to_string()]);
+        let command_configs = vec![cmd_config];
 
-        // Test that path traversal attempts are blocked (no exact match)
-        assert!(!is_command_allowed("../../../bin/sh", &allowed_commands));
-        assert!(!is_command_allowed(
-            "/usr/bin/../../../bin/sh",
-            &allowed_commands
-        ));
-        assert!(!is_command_allowed(
-            "/opt/app/../../../etc/passwd",
-            &allowed_commands
-        ));
+        // Test allowed arguments
+        assert!(validate_command_execution(
+            "/usr/bin/python3",
+            &["script.py".to_string()],
+            &command_configs
+        )
+        .is_ok());
+        assert!(validate_command_execution(
+            "/usr/bin/python3",
+            &["-v".to_string()],
+            &command_configs
+        )
+        .is_ok());
+        assert!(validate_command_execution(
+            "/usr/bin/python3",
+            &["script.py".to_string(), "-v".to_string()],
+            &command_configs
+        )
+        .is_ok());
 
-        // Test that only exact matches work
-        assert!(is_command_allowed("/usr/bin/safe", &allowed_commands));
-        assert!(is_command_allowed("/opt/app/myapp", &allowed_commands));
+        // Test disallowed arguments
+        assert!(validate_command_execution(
+            "/usr/bin/python3",
+            &["other.py".to_string()],
+            &command_configs
+        )
+        .is_err());
+        assert!(validate_command_execution(
+            "/usr/bin/python3",
+            &["-x".to_string()],
+            &command_configs
+        )
+        .is_err());
 
-        // Test that even similar paths don't match
-        assert!(!is_command_allowed("/opt/app/other", &allowed_commands));
+        // Test path traversal attempts are blocked (no exact match)
+        assert!(validate_command_execution("../../../bin/sh", &[], &command_configs).is_err());
+        assert!(
+            validate_command_execution("/usr/bin/../../../bin/sh", &[], &command_configs).is_err()
+        );
     }
 
     #[test]
-    fn test_is_command_allowed_empty_list() {
-        let allowed_commands: Vec<String> = vec![];
+    fn test_command_config_empty_list() {
+        let command_configs: Vec<CommandConfig> = vec![];
 
         // Empty list should deny everything
-        assert!(!is_command_allowed("echo", &allowed_commands));
-        assert!(!is_command_allowed("/usr/bin/ls", &allowed_commands));
-        assert!(!is_command_allowed("safe_command", &allowed_commands));
+        assert!(validate_command_execution("echo", &[], &command_configs).is_err());
+        assert!(validate_command_execution("/usr/bin/ls", &[], &command_configs).is_err());
+        assert!(validate_command_execution("safe_command", &[], &command_configs).is_err());
     }
 
     #[test]
-    fn test_is_command_allowed_edge_cases() {
-        let allowed_commands = vec![
-            "".to_string(),     // Edge case: empty string
-            "echo".to_string(), // Normal command
+    fn test_command_config_max_args() {
+        let mut cmd_config = CommandConfig::new("test_cmd".to_string());
+        cmd_config.max_args = Some(2);
+        let command_configs = vec![cmd_config];
+
+        // Test within limit
+        assert!(validate_command_execution("test_cmd", &[], &command_configs).is_ok());
+        assert!(
+            validate_command_execution("test_cmd", &["arg1".to_string()], &command_configs).is_ok()
+        );
+        assert!(validate_command_execution(
+            "test_cmd",
+            &["arg1".to_string(), "arg2".to_string()],
+            &command_configs
+        )
+        .is_ok());
+
+        // Test exceeding limit
+        assert!(validate_command_execution(
+            "test_cmd",
+            &["arg1".to_string(), "arg2".to_string(), "arg3".to_string()],
+            &command_configs
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn test_command_config_case_sensitivity() {
+        let command_configs = vec![
+            CommandConfig::new("Echo".to_string()),
+            CommandConfig::new("/usr/bin/LS".to_string()),
         ];
 
-        // Test edge cases
-        assert!(is_command_allowed("", &allowed_commands)); // Empty command matches empty string
-        assert!(is_command_allowed("echo", &allowed_commands)); // Normal exact match
-
-        // Test non-matches - no wildcards supported
-        assert!(!is_command_allowed("anything", &allowed_commands));
-        assert!(!is_command_allowed("echo2", &allowed_commands));
-        assert!(!is_command_allowed("other", &allowed_commands));
-    }
-
-    #[test]
-    fn test_is_command_allowed_case_sensitivity() {
-        let allowed_commands = vec!["Echo".to_string(), "/usr/bin/LS".to_string()];
-
         // Test case sensitivity (should be case-sensitive)
-        assert!(is_command_allowed("Echo", &allowed_commands));
-        assert!(!is_command_allowed("echo", &allowed_commands));
-        assert!(is_command_allowed("/usr/bin/LS", &allowed_commands));
-        assert!(!is_command_allowed("/usr/bin/ls", &allowed_commands));
+        assert!(validate_command_execution("Echo", &[], &command_configs).is_ok());
+        assert!(validate_command_execution("echo", &[], &command_configs).is_err());
+        assert!(validate_command_execution("/usr/bin/LS", &[], &command_configs).is_ok());
+        assert!(validate_command_execution("/usr/bin/ls", &[], &command_configs).is_err());
     }
 }

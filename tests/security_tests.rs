@@ -51,21 +51,30 @@ async fn setup_test_broker() -> (
     (port, broker_task)
 }
 
-/// Create a test worker config
+/// Create a test worker config with new security format
 fn create_worker_config(
     port: u16,
     token: &str,
     job_category: &str,
-    allowed_commands: Vec<String>,
+    allowed_commands: Vec<rendez_vous_exec::worker::CommandConfig>,
 ) -> WorkerConfig {
     WorkerConfig {
         broker_url: format!("ws://127.0.0.1:{}/ws/worker", port),
         token: token.to_string(),
         job_category: job_category.to_string(),
         agent: "security-test-worker/1.0".to_string(),
-        allowed_commands,
+        exec: rendez_vous_exec::worker::ExecConfig {
+            allowed_commands,
+            default_env: HashMap::new(),
+            working_directory: None,
+            allow_client_env: true,
+            allow_client_cwd: true,
+        },
+        #[allow(deprecated)]
+        allowed_commands: vec![],
     }
 }
+
 
 /// Create a test client config
 fn create_client_config(port: u16, token: &str, job_category: &str) -> ClientConfig {
@@ -183,10 +192,12 @@ async fn test_command_error_leaks_allowed_commands_list() {
 
     // Start worker with restricted commands containing sensitive information
     let sensitive_commands = vec![
-        "/usr/bin/secret-admin-tool".to_string(),
-        "/opt/internal/financial-processor".to_string(),
-        "/bin/production-deploy".to_string(),
-        "echo".to_string(),
+        rendez_vous_exec::worker::CommandConfig::new("/usr/bin/secret-admin-tool".to_string()),
+        rendez_vous_exec::worker::CommandConfig::new(
+            "/opt/internal/financial-processor".to_string(),
+        ),
+        rendez_vous_exec::worker::CommandConfig::new("/bin/production-deploy".to_string()),
+        rendez_vous_exec::worker::CommandConfig::new("echo".to_string()),
     ];
 
     let worker_config = create_worker_config(
@@ -258,7 +269,9 @@ async fn test_command_injection_via_argv_blocked() {
         port,
         "secure_worker_token",
         "security_test",
-        vec!["echo".to_string()],
+        vec![rendez_vous_exec::worker::CommandConfig::new(
+            "echo".to_string(),
+        )],
     );
     let worker_task = tokio::spawn(async move { run_worker(worker_config).await });
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -303,7 +316,9 @@ async fn test_path_traversal_in_command_blocked() {
         port,
         "secure_worker_token",
         "security_test",
-        vec!["/usr/bin/echo".to_string()],
+        vec![rendez_vous_exec::worker::CommandConfig::new(
+            "/usr/bin/echo".to_string(),
+        )],
     );
     let worker_task = tokio::spawn(async move { run_worker(worker_config).await });
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -346,7 +361,9 @@ async fn test_disallowed_command_blocked() {
         port,
         "secure_worker_token",
         "security_test",
-        vec!["echo".to_string()],
+        vec![rendez_vous_exec::worker::CommandConfig::new(
+            "echo".to_string(),
+        )],
     );
     let worker_task = tokio::spawn(async move { run_worker(worker_config).await });
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -377,20 +394,22 @@ async fn test_disallowed_command_blocked() {
 }
 
 #[tokio::test]
-async fn test_wildcard_allowed_command_works_correctly() {
+async fn test_exact_command_matching_only() {
     let (port, broker_task) = setup_test_broker().await;
 
-    // Start worker with wildcard allowed commands
+    // Test that only exact command matches work (no wildcard support)
     let worker_config = create_worker_config(
         port,
         "secure_worker_token",
         "security_test",
-        vec!["/usr/bin/python*".to_string()],
+        vec![rendez_vous_exec::worker::CommandConfig::new(
+            "/usr/bin/python3".to_string(),
+        )],
     );
     let worker_task = tokio::spawn(async move { run_worker(worker_config).await });
     tokio::time::sleep(Duration::from_millis(500)).await;
 
-    // Try to run python3 (should work with wildcard)
+    // Try to run python3 (should work with exact match)
     let client_config = create_client_config(port, "secure_client_token", "security_test");
     let job = JobRequest {
         argv: vec!["/usr/bin/python3".to_string(), "--version".to_string()],
@@ -402,7 +421,7 @@ async fn test_wildcard_allowed_command_works_correctly() {
     let client_task = tokio::spawn(async move { run_client(client_config, job).await });
     let result = timeout(Duration::from_secs(10), client_task).await;
 
-    // Should work due to wildcard match
+    // Should work due to exact match
     match result {
         Ok(client_result) => {
             match client_result {
@@ -418,7 +437,7 @@ async fn test_wildcard_allowed_command_works_correctly() {
         }
         Err(_) => {
             // If python is not installed, that's fine for this security test
-            // The key is that the command was allowed by the wildcard
+            // The key is that the command was allowed by exact match
         }
     }
 
@@ -436,7 +455,9 @@ async fn test_large_stdin_data_handled_safely() {
         port,
         "secure_worker_token",
         "security_test",
-        vec!["wc".to_string()],
+        vec![rendez_vous_exec::worker::CommandConfig::new(
+            "wc".to_string(),
+        )],
     );
     let worker_task = tokio::spawn(async move { run_worker(worker_config).await });
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -773,7 +794,9 @@ async fn test_binary_data_with_special_bytes() {
         port,
         "secure_worker_token",
         "binary_test",
-        vec!["cat".to_string()],
+        vec![rendez_vous_exec::worker::CommandConfig::new(
+            "cat".to_string(),
+        )],
     );
     let worker_task = tokio::spawn(async move { run_worker(worker_config).await });
     tokio::time::sleep(Duration::from_millis(500)).await;

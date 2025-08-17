@@ -54,8 +54,36 @@ pub struct ExecConfig {
     pub env: HashMap<String, String>,
     pub cwd: Option<String>,
     /// List of allowed commands for this worker. Empty means all commands allowed (insecure).
+    /// DEPRECATED: Use command_configs instead for better security control
     #[serde(default)]
     pub allowed_commands: Vec<String>,
+    /// New command configuration with argument control
+    #[serde(default)]
+    pub command_configs: Vec<CommandConfigToml>,
+    /// Default working directory for all commands
+    #[serde(default)]
+    pub working_directory: Option<String>,
+    /// Whether to allow client to set environment variables
+    #[serde(default)]
+    pub allow_client_env: bool,
+    /// Whether to allow client to set working directory
+    #[serde(default)]
+    pub allow_client_cwd: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandConfigToml {
+    pub command: String,
+    #[serde(default = "default_allow_args")]
+    pub allow_args: bool,
+    #[serde(default)]
+    pub allowed_args: Option<Vec<String>>,
+    #[serde(default)]
+    pub max_args: Option<usize>,
+}
+
+fn default_allow_args() -> bool {
+    true
 }
 
 // Default value functions
@@ -176,7 +204,38 @@ impl Config {
             token: self.broker.token.clone(),
             job_category: self.job.job_category.clone(),
             agent,
-            allowed_commands: self.exec.allowed_commands.clone(),
+            exec: crate::worker::ExecConfig {
+                allowed_commands: if !self.exec.command_configs.is_empty() {
+                    // Use new command configuration
+                    self.exec
+                        .command_configs
+                        .iter()
+                        .map(|cmd_config| crate::worker::CommandConfig {
+                            command: cmd_config.command.clone(),
+                            allow_args: cmd_config.allow_args,
+                            allowed_args: cmd_config.allowed_args.clone(),
+                            max_args: cmd_config.max_args,
+                        })
+                        .collect()
+                } else {
+                    // Fall back to legacy configuration for backward compatibility
+                    self.exec
+                        .allowed_commands
+                        .iter()
+                        .map(|cmd| crate::worker::CommandConfig::new(cmd.clone()))
+                        .collect()
+                },
+                default_env: self.exec.env.clone(),
+                working_directory: self
+                    .exec
+                    .working_directory
+                    .clone()
+                    .or(self.exec.cwd.clone()),
+                allow_client_env: self.exec.allow_client_env,
+                allow_client_cwd: self.exec.allow_client_cwd,
+            },
+            #[allow(deprecated)]
+            allowed_commands: self.exec.allowed_commands.clone(), // For backward compatibility
         }
     }
 
@@ -294,6 +353,10 @@ mod tests {
                 env: [("PATH".to_string(), "/usr/bin".to_string())].into(),
                 cwd: Some("/tmp".to_string()),
                 allowed_commands: vec!["/usr/bin/echo".to_string()],
+                command_configs: vec![],
+                working_directory: None,
+                allow_client_env: false,
+                allow_client_cwd: false,
             },
         };
 

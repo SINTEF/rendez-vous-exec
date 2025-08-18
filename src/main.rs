@@ -361,7 +361,15 @@ async fn main() {
                 }
             }
 
-            match client::run_interactive_client(client_config, command, env_map, cwd).await {
+            // Create job request for interactive mode (real-time stdin)
+            let job = client::JobRequest {
+                argv: command,
+                env: env_map,
+                cwd,
+                stdin_data: Some(client::REALTIME_STDIN_MARKER.to_vec()),
+            };
+
+            match client::run_client(client_config, job).await {
                 Ok(exit_code) => {
                     process::exit(exit_code);
                 }

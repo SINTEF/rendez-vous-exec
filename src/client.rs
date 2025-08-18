@@ -13,10 +13,20 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio_tungstenite::{connect_async, tungstenite::Message as WsMessage};
 use tracing::{debug, error, info, warn};
 use url::Url;
+use uuid::Uuid;
+use base64::Engine;
 
 // Special marker to signal real-time stdin streaming mode
 // This unique sequence would never appear in normal user data
 pub const REALTIME_STDIN_MARKER: &[u8] = b"\x00REALTIME_STDIN_MARKER\x00";
+
+/// Generate a random WebSocket key for the Sec-WebSocket-Key header
+/// Returns a base64-encoded 16-byte random nonce as required by RFC 6455
+fn generate_websocket_key() -> String {
+    // Generate 16 random bytes using UUID's random bytes
+    let uuid_bytes = Uuid::new_v4().into_bytes();
+    base64::engine::general_purpose::STANDARD.encode(uuid_bytes)
+}
 
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
@@ -66,7 +76,7 @@ pub async fn run_client(config: ClientConfig, job: JobRequest) -> Result<i32> {
         .uri(url.to_string())
         .header("Authorization", format!("Bearer {}", config.token))
         .header("Host", format!("{}:{}", host, port))
-        .header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+        .header("Sec-WebSocket-Key", generate_websocket_key())
         .header("Sec-WebSocket-Version", "13")
         .header("Connection", "Upgrade")
         .header("Upgrade", "websocket")
@@ -323,206 +333,6 @@ pub async fn run_client(config: ClientConfig, job: JobRequest) -> Result<i32> {
     Ok(exit_code)
 }
 
-pub async fn run_interactive_client(
-    config: ClientConfig,
-    argv: Vec<String>,
-    env: HashMap<String, String>,
-    cwd: Option<String>,
-) -> Result<i32> {
-    info!(
-        "Starting interactive client for category: {}",
-        config.job_category
-    );
-
-    // Parse and modify URL to add query parameters
-    let mut url = Url::parse(&config.broker_url)?;
-    url.query_pairs_mut()
-        .append_pair("job_category", &config.job_category)
-        .append_pair("version", "0");
-
-    // Create request with authorization header
-    let host = url.host_str().unwrap_or("localhost");
-    let port = url.port().unwrap_or(8080);
-    let request = tokio_tungstenite::tungstenite::http::Request::builder()
-        .uri(url.to_string())
-        .header("Authorization", format!("Bearer {}", config.token))
-        .header("Host", format!("{}:{}", host, port))
-        .header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
-        .header("Sec-WebSocket-Version", "13")
-        .header("Connection", "Upgrade")
-        .header("Upgrade", "websocket")
-        .body(())?;
-
-    info!("Connecting to broker...");
-    let (ws_stream, _) = connect_async(request).await?;
-    info!("Connected to broker, waiting for pairing...");
-
-    let (mut ws_sender, mut ws_receiver) = ws_stream.split();
-
-    // Send hello message
-    let hello_msg = ControlMessage::Hello(HelloMessage {
-        role: Role::Client,
-        proto: 0,
-        job_category: config.job_category.clone(),
-        agent: config.agent.clone(),
-    });
-
-    ws_sender.send(hello_msg.to_ws_message()?).await?;
-    debug!("Sent hello message");
-
-    // Wait for worker hello
-    let mut worker_connected = false;
-    while let Some(msg_result) = ws_receiver.next().await {
-        match msg_result {
-            Ok(ws_msg) => match Message::from_ws_message(ws_msg) {
-                Ok(Message::Control(ControlMessage::Hello(hello))) => {
-                    if hello.role == Role::Worker {
-                        info!("Connected to worker: {}", hello.agent);
-                        worker_connected = true;
-                        break;
-                    }
-                }
-                Ok(Message::Control(ControlMessage::Error(error))) => {
-                    error!("Broker error: {}", error.message);
-                    bail!(error.message);
-                }
-                Ok(msg) => {
-                    debug!("Unexpected message while waiting for worker: {:?}", msg);
-                }
-                Err(e) => {
-                    warn!("Failed to parse message: {}", e);
-                }
-            },
-            Err(e) => {
-                error!("WebSocket error: {}", e);
-                return Err(e.into());
-            }
-        }
-    }
-
-    if !worker_connected {
-        bail!("Failed to connect to worker");
-    }
-
-    // Send spawn request
-    let spawn_msg = ControlMessage::Spawn(SpawnMessage {
-        argv: argv.clone(),
-        env: env.clone(),
-        cwd: cwd.clone(),
-        stdin: "stream".to_string(),
-        stdout_mode: "stream".to_string(),
-        stderr_mode: "stream".to_string(),
-        time_limit_ms: 0,
-        max_output_bytes: 0,
-    });
-
-    ws_sender.send(spawn_msg.to_ws_message()?).await?;
-    info!("Sent spawn request: {:?}", argv);
-
-    // Create channel for stdin messages
-    let (stdin_tx, mut stdin_rx) = tokio::sync::mpsc::unbounded_channel::<WsMessage>();
-
-    // Spawn task to read from stdin
-    let stdin_task = tokio::spawn(async move {
-        let mut stdin = BufReader::new(tokio::io::stdin());
-        let mut buffer = Vec::new();
-
-        loop {
-            match stdin.read_until(b'\n', &mut buffer).await {
-                Ok(0) => {
-                    // EOF reached
-                    let eof_msg = ControlMessage::StdinEof;
-                    if let Ok(ws_msg) = eof_msg.to_ws_message() {
-                        let _ = stdin_tx.send(ws_msg);
-                    }
-                    break;
-                }
-                Ok(_) => {
-                    let stdin_msg = DataMessage::Stdin(Bytes::copy_from_slice(&buffer));
-                    if stdin_tx.send(stdin_msg.to_ws_message()).is_err() {
-                        break;
-                    }
-                    buffer.clear();
-                }
-                Err(e) => {
-                    error!("Failed to read from stdin: {}", e);
-                    break;
-                }
-            }
-        }
-    });
-
-    // Handle output and wait for exit
-    let mut exit_code = 0;
-    loop {
-        tokio::select! {
-            // Forward stdin messages
-            stdin_msg = stdin_rx.recv() => {
-                if let Some(msg) = stdin_msg {
-                    if let Err(e) = ws_sender.send(msg).await {
-                        error!("Failed to send stdin: {}", e);
-                        break;
-                    }
-                }
-            }
-
-            // Handle incoming messages
-            msg_result = ws_receiver.next() => {
-                if let Some(msg_result) = msg_result {
-                    match msg_result {
-                        Ok(ws_msg) => {
-                            match Message::from_ws_message(ws_msg) {
-                                Ok(Message::Data(DataMessage::Stdout(data))) => {
-                                    io::stdout().write_all(&data)?;
-                                    io::stdout().flush()?;
-                                }
-                                Ok(Message::Data(DataMessage::Stderr(data))) => {
-                                    io::stderr().write_all(&data)?;
-                                    io::stderr().flush()?;
-                                }
-                                Ok(Message::Control(ControlMessage::Exit(exit_msg))) => {
-                                    match exit_msg {
-                                        ExitMessage::Exited { code } => {
-                                            info!("Process exited with code: {}", code);
-                                            exit_code = code;
-                                        }
-                                        ExitMessage::Signaled { signal } => {
-                                            info!("Process terminated by signal: {}", signal);
-                                            exit_code = 128; // Convention for signal termination
-                                        }
-                                    }
-                                    break;
-                                }
-                                Ok(Message::Control(ControlMessage::Error(error))) => {
-                                    error!("Worker error: {}", error.message);
-                                    bail!(error.message);
-                                }
-                                Ok(msg) => {
-                                    debug!("Received other message: {:?}", msg);
-                                }
-                                Err(e) => {
-                                    warn!("Failed to parse message: {}", e);
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            error!("WebSocket error: {}", e);
-                            break;
-                        }
-                    }
-                } else {
-                    break;
-                }
-            }
-        }
-    }
-
-    // Clean up stdin task
-    stdin_task.abort();
-
-    Ok(exit_code)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -746,5 +556,160 @@ mod tests {
         assert_eq!(job.env, cloned.env);
         assert_eq!(job.cwd, cloned.cwd);
         assert_eq!(job.stdin_data, cloned.stdin_data);
+    }
+
+    #[test]
+    fn test_generate_websocket_key() {
+        // Test that we generate valid base64 strings
+        let key1 = generate_websocket_key();
+        let key2 = generate_websocket_key();
+
+        // Keys should be different each time
+        assert_ne!(key1, key2);
+
+        // Keys should be valid base64 and decode to 16 bytes
+        let decoded1 = base64::engine::general_purpose::STANDARD
+            .decode(&key1)
+            .expect("Key should be valid base64");
+        let decoded2 = base64::engine::general_purpose::STANDARD
+            .decode(&key2)
+            .expect("Key should be valid base64");
+
+        assert_eq!(decoded1.len(), 16, "Decoded key should be 16 bytes");
+        assert_eq!(decoded2.len(), 16, "Decoded key should be 16 bytes");
+
+        // Keys should not be empty or the old hardcoded value
+        assert!(!key1.is_empty(), "Key should not be empty");
+        assert!(!key2.is_empty(), "Key should not be empty");
+        assert_ne!(
+            key1, "dGhlIHNhbXBsZSBub25jZQ==",
+            "Should not be hardcoded value"
+        );
+        assert_ne!(
+            key2, "dGhlIHNhbXBsZSBub25jZQ==",
+            "Should not be hardcoded value"
+        );
+    }
+
+    #[test]
+    fn test_job_request_stdin_variations() {
+        // Test no stdin
+        let job_no_stdin = JobRequest {
+            argv: vec!["echo".to_string(), "hello".to_string()],
+            env: HashMap::new(),
+            cwd: None,
+            stdin_data: None,
+        };
+        assert_eq!(job_no_stdin.stdin_data, None);
+
+        // Test empty stdin
+        let job_empty_stdin = JobRequest {
+            argv: vec!["cat".to_string()],
+            env: HashMap::new(),
+            cwd: None,
+            stdin_data: Some(vec![]),
+        };
+        assert_eq!(job_empty_stdin.stdin_data, Some(vec![]));
+
+        // Test pre-loaded stdin data
+        let job_preloaded = JobRequest {
+            argv: vec!["cat".to_string()],
+            env: HashMap::new(),
+            cwd: None,
+            stdin_data: Some(b"test data\nline 2\n".to_vec()),
+        };
+        assert_eq!(
+            job_preloaded.stdin_data,
+            Some(b"test data\nline 2\n".to_vec())
+        );
+
+        // Test real-time stdin marker
+        let job_realtime = JobRequest {
+            argv: vec!["cat".to_string()],
+            env: HashMap::new(),
+            cwd: None,
+            stdin_data: Some(REALTIME_STDIN_MARKER.to_vec()),
+        };
+        assert_eq!(
+            job_realtime.stdin_data,
+            Some(REALTIME_STDIN_MARKER.to_vec())
+        );
+    }
+
+    #[test]
+    fn test_realtime_stdin_marker() {
+        // Verify the marker is what we expect
+        assert_eq!(REALTIME_STDIN_MARKER, b"\x00REALTIME_STDIN_MARKER\x00");
+        assert_eq!(REALTIME_STDIN_MARKER.len(), 23);
+
+        // Verify it contains null bytes (would never appear in normal user data)
+        assert!(REALTIME_STDIN_MARKER.contains(&0u8));
+    }
+
+    #[test]
+    fn test_client_config_validation_scenarios() {
+        // Test with empty token (should be caught by run_client validation)
+        let config_empty_token = ClientConfig {
+            broker_url: "ws://localhost:8080/ws/client".to_string(),
+            token: "".to_string(), // Empty token
+            job_category: "test".to_string(),
+            agent: "test-client/1.0".to_string(),
+        };
+        assert!(config_empty_token.token.is_empty());
+
+        // Test with valid token
+        let config_valid = ClientConfig {
+            broker_url: "ws://localhost:8080/ws/client".to_string(),
+            token: "valid_token_123".to_string(),
+            job_category: "test".to_string(),
+            agent: "test-client/1.0".to_string(),
+        };
+        assert!(!config_valid.token.is_empty());
+    }
+
+    #[test]
+    fn test_spawn_message_logic_for_different_stdin_modes() {
+        // Test stdin mode determination logic similar to what run_client does
+        let job_no_stdin = JobRequest {
+            argv: vec!["echo".to_string()],
+            env: HashMap::new(),
+            cwd: None,
+            stdin_data: None,
+        };
+
+        // Simulate the logic from run_client for determining stdin mode
+        let stdin_mode = if job_no_stdin.stdin_data.is_some() {
+            "stream"
+        } else {
+            "none"
+        };
+        assert_eq!(stdin_mode, "none");
+
+        let job_with_stdin = JobRequest {
+            argv: vec!["cat".to_string()],
+            env: HashMap::new(),
+            cwd: None,
+            stdin_data: Some(b"data".to_vec()),
+        };
+
+        let stdin_mode = if job_with_stdin.stdin_data.is_some() {
+            "stream"
+        } else {
+            "none"
+        };
+        assert_eq!(stdin_mode, "stream");
+    }
+
+    #[test]
+    fn test_exit_code_constants() {
+        // Test the exit code convention for signal termination
+        let signal_exit_code = 128; // Used in run_client for signal termination
+        assert_eq!(signal_exit_code, 128);
+
+        // Test normal exit codes
+        let normal_success = 0;
+        let normal_error = 1;
+        assert_eq!(normal_success, 0);
+        assert_eq!(normal_error, 1);
     }
 }

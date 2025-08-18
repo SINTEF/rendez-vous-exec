@@ -109,7 +109,7 @@ pub struct CommandConfigToml {
 }
 
 fn default_allow_args() -> bool {
-    true
+    false
 }
 
 // Default value functions
@@ -1068,5 +1068,265 @@ job_category = "custom"
             .unwrap_err()
             .to_string()
             .contains("No worker token file configured"));
+    }
+
+    #[test]
+    fn test_default_allow_args() {
+        assert!(!default_allow_args());
+    }
+
+    #[test]
+    fn test_validate_for_broker_missing_worker_tokens() {
+        use std::fs;
+        use tempfile::NamedTempFile;
+
+        // Create client token file
+        let client_file = NamedTempFile::new().unwrap();
+        fs::write(client_file.path(), "client_token_32_characters_minimum").unwrap();
+        let mut perms = client_file.as_file().metadata().unwrap().permissions();
+        perms.set_mode(0o600);
+        fs::set_permissions(client_file.path(), perms).unwrap();
+
+        let config = Config {
+            security: SecurityConfig {
+                client_tokens_file: Some(client_file.path().to_string_lossy().to_string()),
+                worker_tokens_file: None,
+            },
+            ..Default::default()
+        };
+
+        let result = config.validate_for_broker();
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("No worker tokens file configured"));
+    }
+
+    #[test]
+    fn test_validate_for_client_with_valid_token() {
+        use std::fs;
+        use tempfile::NamedTempFile;
+
+        let client_file = NamedTempFile::new().unwrap();
+        fs::write(client_file.path(), "client_token_32_characters_minimum").unwrap();
+        let mut perms = client_file.as_file().metadata().unwrap().permissions();
+        perms.set_mode(0o600);
+        fs::set_permissions(client_file.path(), perms).unwrap();
+
+        let config = Config {
+            client: ClientConfig {
+                token_file: Some(client_file.path().to_string_lossy().to_string()),
+            },
+            ..Default::default()
+        };
+
+        let result = config.validate_for_client();
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_validate_for_worker_with_valid_token() {
+        use std::fs;
+        use tempfile::NamedTempFile;
+
+        let worker_file = NamedTempFile::new().unwrap();
+        fs::write(worker_file.path(), "worker_token_32_characters_minimum").unwrap();
+        let mut perms = worker_file.as_file().metadata().unwrap().permissions();
+        perms.set_mode(0o600);
+        fs::set_permissions(worker_file.path(), perms).unwrap();
+
+        let config = Config {
+            worker: WorkerConfig {
+                token_file: Some(worker_file.path().to_string_lossy().to_string()),
+            },
+            ..Default::default()
+        };
+
+        let result = config.validate_for_worker();
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_to_broker_config_missing_client_tokens() {
+        let config = Config {
+            security: SecurityConfig {
+                client_tokens_file: None,
+                worker_tokens_file: None,
+            },
+            ..Default::default()
+        };
+
+        let result = config.to_broker_config();
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("No client tokens file configured"));
+    }
+
+    #[test]
+    fn test_to_broker_config_missing_worker_tokens() {
+        use std::fs;
+        use tempfile::NamedTempFile;
+
+        let client_file = NamedTempFile::new().unwrap();
+        fs::write(client_file.path(), "client_token_32_characters_minimum").unwrap();
+        let mut perms = client_file.as_file().metadata().unwrap().permissions();
+        perms.set_mode(0o600);
+        fs::set_permissions(client_file.path(), perms).unwrap();
+
+        let config = Config {
+            security: SecurityConfig {
+                client_tokens_file: Some(client_file.path().to_string_lossy().to_string()),
+                worker_tokens_file: None,
+            },
+            ..Default::default()
+        };
+
+        let result = config.to_broker_config();
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("No worker tokens file configured"));
+    }
+
+    #[test]
+    fn test_to_worker_config_with_command_configs() {
+        use std::fs;
+        use tempfile::NamedTempFile;
+
+        let worker_file = NamedTempFile::new().unwrap();
+        fs::write(worker_file.path(), "worker_token_32_characters_minimum").unwrap();
+        let mut perms = worker_file.as_file().metadata().unwrap().permissions();
+        perms.set_mode(0o600);
+        fs::set_permissions(worker_file.path(), perms).unwrap();
+
+        let config = Config {
+            worker: WorkerConfig {
+                token_file: Some(worker_file.path().to_string_lossy().to_string()),
+            },
+            exec: ExecConfig {
+                command_configs: vec![CommandConfigToml {
+                    command: "echo".to_string(),
+                    allow_args: true,
+                    allowed_args: Some(vec!["hello".to_string()]),
+                    max_args: Some(1),
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let worker_config = config.to_worker_config("test-agent".to_string()).unwrap();
+        assert_eq!(worker_config.exec.allowed_commands.len(), 1);
+        assert_eq!(worker_config.exec.allowed_commands[0].command, "echo");
+        assert!(worker_config.exec.allowed_commands[0].allow_args);
+        assert_eq!(
+            worker_config.exec.allowed_commands[0].allowed_args,
+            Some(vec!["hello".to_string()])
+        );
+        assert_eq!(worker_config.exec.allowed_commands[0].max_args, Some(1));
+    }
+
+    #[test]
+    fn test_to_worker_config_missing_token_file() {
+        let config = Config {
+            worker: WorkerConfig { token_file: None },
+            ..Default::default()
+        };
+
+        let result = config.to_worker_config("test-agent".to_string());
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("No worker token file configured"));
+    }
+
+    #[test]
+    fn test_to_client_config_missing_token_file() {
+        let config = Config {
+            client: ClientConfig { token_file: None },
+            ..Default::default()
+        };
+
+        let result = config.to_client_config("test-agent".to_string());
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("No client token file configured"));
+    }
+
+    #[test]
+    fn test_validate_for_broker_invalid_client_tokens() {
+        use std::fs;
+        use tempfile::NamedTempFile;
+
+        // Create invalid client token file (wrong permissions)
+        let client_file = NamedTempFile::new().unwrap();
+        fs::write(client_file.path(), "client_token_32_characters_minimum").unwrap();
+        let mut perms = client_file.as_file().metadata().unwrap().permissions();
+        perms.set_mode(0o644); // Wrong permissions
+        fs::set_permissions(client_file.path(), perms).unwrap();
+
+        // Create valid worker token file
+        let worker_file = NamedTempFile::new().unwrap();
+        fs::write(worker_file.path(), "worker_token_32_characters_minimum").unwrap();
+        let mut perms = worker_file.as_file().metadata().unwrap().permissions();
+        perms.set_mode(0o600);
+        fs::set_permissions(worker_file.path(), perms).unwrap();
+
+        let config = Config {
+            security: SecurityConfig {
+                client_tokens_file: Some(client_file.path().to_string_lossy().to_string()),
+                worker_tokens_file: Some(worker_file.path().to_string_lossy().to_string()),
+            },
+            ..Default::default()
+        };
+
+        let result = config.validate_for_broker();
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("Failed to load client tokens"));
+    }
+
+    #[test]
+    fn test_validate_for_broker_invalid_worker_tokens() {
+        use std::fs;
+        use tempfile::NamedTempFile;
+
+        // Create valid client token file
+        let client_file = NamedTempFile::new().unwrap();
+        fs::write(client_file.path(), "client_token_32_characters_minimum").unwrap();
+        let mut perms = client_file.as_file().metadata().unwrap().permissions();
+        perms.set_mode(0o600);
+        fs::set_permissions(client_file.path(), perms).unwrap();
+
+        // Create invalid worker token file (wrong permissions)
+        let worker_file = NamedTempFile::new().unwrap();
+        fs::write(worker_file.path(), "worker_token_32_characters_minimum").unwrap();
+        let mut perms = worker_file.as_file().metadata().unwrap().permissions();
+        perms.set_mode(0o644); // Wrong permissions
+        fs::set_permissions(worker_file.path(), perms).unwrap();
+
+        let config = Config {
+            security: SecurityConfig {
+                client_tokens_file: Some(client_file.path().to_string_lossy().to_string()),
+                worker_tokens_file: Some(worker_file.path().to_string_lossy().to_string()),
+            },
+            ..Default::default()
+        };
+
+        let result = config.validate_for_broker();
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("Failed to load worker tokens"));
     }
 }

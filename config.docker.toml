@@ -1,0 +1,75 @@
+# Docker-optimized configuration for rendez-vous-exec
+# This config is designed for containerized deployment
+
+[server]
+# Bind to all interfaces in container
+listen_addr = "0.0.0.0:8080"
+
+[security]
+# Token files should have 0600 permissions (owner read/write only)
+# Mount these files from docker-tokens/ directory
+client_tokens_file = "/app/tokens/broker-clients"
+worker_tokens_file = "/app/tokens/broker-workers"
+
+[limits]
+# Timeout for pairing clients with workers (30 seconds)
+pair_timeout_ms = 30000
+
+[broker]
+# Internal Docker network URL for broker
+url = "ws://broker:8080"
+
+[client]
+# Client token file (mounted from docker-tokens/)
+token_file = "/app/tokens/client"
+
+[worker]
+# Worker token file (mounted from docker-tokens/)
+token_file = "/app/tokens/worker"
+
+[job]
+# Default job category for workers
+job_category = "demo"
+
+[exec]
+# Allowed commands for security - restrict to safe commands in production
+allowed_commands = [
+    "cat",
+    "echo",
+    "grep",
+    "head",
+    "tail",
+    "wc",
+    "sort",
+    "uniq",
+    "sha256sum",
+    "sha512sum",
+    "rev",
+    "tty",
+    "whoami",
+    "pwd",
+    "ls",
+    "date"
+]
+
+# Command-specific configurations (optional)
+command_configs = []
+
+# Security settings for client environment
+allow_client_env = false
+allow_client_cwd = false
+
+# Environment variables passed to executed commands
+[exec.env]
+# Example: Set a safe PATH
+PATH = "/usr/bin:/bin"
+# Example: Set timezone
+TZ = "UTC"
+# Example: Limit language settings
+LANG = "C.UTF-8"
+
+# Docker deployment setup:
+# 1. Create docker-tokens/ directory
+# 2. Generate secure tokens: openssl rand -base64 32 > docker-tokens/broker-clients
+# 3. Set secure permissions: chmod 0600 docker-tokens/*
+# 4. Use docker-compose up --build

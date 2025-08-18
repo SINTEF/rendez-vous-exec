@@ -1,0 +1,22 @@
+[server]
+listen_addr = "0.0.0.0:8080"
+
+[security]
+
+[limits]
+pair_timeout_ms = 30000
+
+[broker]
+url = "ws://localhost:8080"
+token = ""
+
+[job]
+job_category = "compute"
+
+[exec]
+allowed_commands = []
+command_configs = []
+allow_client_env = false
+allow_client_cwd = false
+
+[exec.env]

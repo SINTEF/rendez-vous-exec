@@ -1,0 +1,118 @@
+# Docker Compose setup for rendez-vous-exec
+# Complete 3-service demonstration: broker, worker, and client
+
+version: '3.8'
+
+services:
+  # Broker Service - Central coordination hub
+  broker:
+    build: .
+    image: ghcr.io/antoinep/rendez-vous-exec:latest
+    container_name: rendez-vous-broker
+    command: ["--config", "/app/config/config.toml", "broker"]
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./config.docker.toml:/app/config/config.toml:ro
+      - ./docker-tokens:/app/tokens:ro
+      - broker_data:/app/data
+    environment:
+      - RUST_LOG=info
+      - RUST_BACKTRACE=1
+    networks:
+      - rendez-vous-net
+    restart: unless-stopped
+
+  # Worker Service - Executes commands
+  worker:
+    build: .
+    image: ghcr.io/antoinep/rendez-vous-exec:latest
+    container_name: rendez-vous-worker
+    command: [
+      "--config", "/app/config/config.toml", 
+      "worker", 
+      "--job-category", "demo"
+    ]
+    volumes:
+      - ./config.docker.toml:/app/config/config.toml:ro
+      - ./docker-tokens:/app/tokens:ro
+      - worker_data:/app/data
+    environment:
+      - RUST_LOG=info
+      - RUST_BACKTRACE=1
+    networks:
+      - rendez-vous-net
+    depends_on:
+      - broker
+    restart: unless-stopped
+    # Security: run with limited capabilities
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+    # Limit resources
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '0.5'
+        reservations:
+          memory: 128M
+          cpus: '0.25'
+
+  # Example Client Service - Demonstrates usage
+  client-example:
+    build: .
+    image: ghcr.io/antoinep/rendez-vous-exec:latest
+    container_name: rendez-vous-client-example
+    command: [
+      "sh", "-c", 
+      "sleep 10 && echo 'Hello from Docker!' | /usr/local/bin/rendez-vous-exec --config /app/config/config.toml client --job-category demo --stdin -- cat"
+    ]
+    volumes:
+      - ./config.docker.toml:/app/config/config.toml:ro
+      - ./docker-tokens:/app/tokens:ro
+    environment:
+      - RUST_LOG=info
+    networks:
+      - rendez-vous-net
+    depends_on:
+      - broker
+      - worker
+    restart: "no"
+    profiles:
+      - demo
+
+  # Optional: Monitoring with a simple web dashboard
+  monitor:
+    image: nginx:alpine
+    container_name: rendez-vous-monitor
+    ports:
+      - "8081:80"
+    volumes:
+      - ./monitoring/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./monitoring/html:/usr/share/nginx/html:ro
+    networks:
+      - rendez-vous-net
+    depends_on:
+      - broker
+    restart: unless-stopped
+    profiles:
+      - monitoring
+
+networks:
+  rendez-vous-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
+
+volumes:
+  broker_data:
+    driver: local
+  worker_data:
+    driver: local
+
+# Development override file can be used with:
+# docker-compose -f docker-compose.yml -f docker-compose.override.yml up

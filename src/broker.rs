@@ -37,6 +37,15 @@ fn mask_token(token: &str) -> String {
     }
 }
 
+/// Helper function to check if protocol version is supported
+fn is_version_supported(version: Option<u32>) -> bool {
+    match version {
+        None => true,     // No version specified, assume supported
+        Some(0) => true,  // Version 0 is supported
+        Some(_) => false, // Any other version is unsupported
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct BrokerConfig {
     pub listen_addr: String,
@@ -250,11 +259,12 @@ async fn handle_client_connection(
     }
 
     // Check protocol version compatibility
-    if let Some(version) = query.version {
-        if version > 0 {
-            warn!("Client requested unsupported protocol version: {}", version);
-            return Err(StatusCode::BAD_REQUEST);
-        }
+    if !is_version_supported(query.version) {
+        warn!(
+            "Client requested unsupported protocol version: {}",
+            query.version.unwrap_or(0)
+        );
+        return Err(StatusCode::BAD_REQUEST);
     }
 
     Ok(ws.on_upgrade(move |socket| async move {
@@ -282,11 +292,12 @@ async fn handle_worker_connection(
     }
 
     // Check protocol version compatibility
-    if let Some(version) = query.version {
-        if version > 0 {
-            warn!("Worker requested unsupported protocol version: {}", version);
-            return Err(StatusCode::BAD_REQUEST);
-        }
+    if !is_version_supported(query.version) {
+        warn!(
+            "Worker requested unsupported protocol version: {}",
+            query.version.unwrap_or(0)
+        );
+        return Err(StatusCode::BAD_REQUEST);
     }
 
     Ok(ws.on_upgrade(move |socket| async move {
@@ -929,5 +940,18 @@ mod tests {
         let query: ConnectQuery = serde_urlencoded::from_str(query_str).unwrap();
         assert_eq!(query.job_category, "data-processing");
         assert_eq!(query.version, Some(1));
+    }
+
+    #[test]
+    fn test_is_version_supported() {
+        // Test supported versions
+        assert!(is_version_supported(None)); // No version specified
+        assert!(is_version_supported(Some(0))); // Version 0
+
+        // Test unsupported versions
+        assert!(!is_version_supported(Some(1))); // Version 1
+        assert!(!is_version_supported(Some(2))); // Version 2
+        assert!(!is_version_supported(Some(999))); // High version number
+        assert!(!is_version_supported(Some(u32::MAX))); // Maximum value
     }
 }

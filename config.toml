@@ -2,26 +2,25 @@
 listen_addr = "0.0.0.0:8080"
 
 [security]
-client_tokens = ["abc"]
-worker_tokens = ["def"]
+client_tokens_file = "tokens/broker-clients"
+worker_tokens_file = "tokens/broker-workers"
 
 [limits]
 pair_timeout_ms = 30000
 
 [broker]
 url = "ws://localhost:8080"
-token = "abc"
-
-[worker]
-token = "def"
 
 [job]
 job_category = "compute"
 
-[exec]
-allowed_commands = ["cat", "sha256sum", "rev", "stockfish", "tty"]
-command_configs = []
-allow_client_env = false
-allow_client_cwd = false
+[client]
+token_file = "tokens/client"
 
-[exec.env]
+[worker]
+token_file = "tokens/worker"
+
+[exec]
+[[exec.command_configs]]
+command = "stockfish"
+allow_args = false

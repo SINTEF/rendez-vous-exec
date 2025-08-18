@@ -10,16 +10,79 @@ This was done to explore the capabilities of Vibe coding in Rust and to create a
 
 We observed that AI agents do not really care about security, unless you ask, repeatedly. **This project has not received an independent human-made security audit.**
 
+## Security Setup
+
+**IMPORTANT:** Tokens must be stored in separate files with secure permissions before running the system:
+
+```bash
+# Create token directories
+mkdir -p tokens
+
+# Generate client token
+CLIENT_TOKEN=$(openssl rand -base64 32)
+echo "$CLIENT_TOKEN" > tokens/broker-clients
+echo "$CLIENT_TOKEN" > tokens/client
+
+# Generate worker token
+WORKER_TOKEN=$(openssl rand -base64 32)
+echo "$WORKER_TOKEN" > tokens/broker-workers
+echo "$WORKER_TOKEN" > tokens/worker
+
+# Set secure permissions (owner read/write only)
+chmod 0600 tokens/*
+```
+
+Edit the generated `config.toml` to reference these files:
+
+```toml
+[security]
+# Broker validation tokens (one per line in each file)
+client_tokens_file = "tokens/broker-clients"
+worker_tokens_file = "tokens/broker-workers"
+
+[client]
+# Client authentication token
+token_file = "tokens/client"
+
+[worker]
+# Worker authentication token
+token_file = "tokens/worker"
+
+# Optional: Restrict commands workers can run
+[exec]
+[[exec.command_configs]]
+command = "/usr/bin/echo"
+allow_args = true
+
+[[exec.command_configs]]
+command = "/usr/bin/cat"
+allow_args = false
+
+[[exec.command_configs]]
+command = "/bin/sh"
+allow_args = true
+allowed_args = ["-c"]
+max_args = 2
+```
+
+**Security Notes:**
+
+- Token files must have 0600 permissions (owner read/write only)
+- Tokens must be at least 32 characters long
+- Client and worker tokens are separate from broker validation tokens
+- Workers deny all commands by default (secure by default)
+- Commands must be explicitly configured to be allowed
+
 ## Quick Start
 
-**Prerequisites:** Rust/Cargo installed
+**Prerequisites:** Rust/Cargo installed + Security Setup completed
 
 1. **Build and configure:**
 
    ```bash
    cargo build --release
    ./target/release/rendez-vous-exec gen-config --output config.toml
-   # Set up secure token files (see Security Setup below)
+   # Complete Security Setup above before proceeding
    ```
 
 2. **Run (3 terminals):**
@@ -68,52 +131,64 @@ Client                  Broker                  Worker
 - Token-based authentication
 - Binary data support
 
-## Security Setup
 
-**IMPORTANT:** Tokens must be stored in separate files with secure permissions:
+## Docker Quick Start
 
+For quick testing with containers:
+
+### Prerequisites
+- Docker and Docker Compose installed
+
+### Setup
 ```bash
-# Create token directories
-mkdir -p tokens
+# 1. Create token directory and generate secure tokens
+mkdir -p docker-tokens
 
-# Generate broker validation tokens
-openssl rand -base64 32 > tokens/client.tokens
-openssl rand -base64 32 > tokens/worker.tokens
+# Generate client token (used for both broker validation and client auth)
+CLIENT_TOKEN=$(openssl rand -base64 32)
+echo "$CLIENT_TOKEN" > docker-tokens/broker-clients
+echo "$CLIENT_TOKEN" > docker-tokens/client
 
-# Generate client and worker authentication tokens  
-openssl rand -base64 32 > tokens/my-client.token
-openssl rand -base64 32 > tokens/my-worker.token
+# Generate worker token (used for both broker validation and worker auth)
+WORKER_TOKEN=$(openssl rand -base64 32)
+echo "$WORKER_TOKEN" > docker-tokens/broker-workers
+echo "$WORKER_TOKEN" > docker-tokens/worker
 
-# Set secure permissions (owner read/write only)
-chmod 0600 tokens/*.token*
+# Set secure permissions
+chmod 0600 docker-tokens/*
+
+# 2. Build and run services
+docker-compose up --build
+
+# 3. Run with demo client (in another terminal)
+docker-compose --profile demo up client-example
 ```
 
-Edit the generated `config.toml` to reference these files:
+### Manual Docker Usage
+```bash
+# Build image
+docker build -t rendez-vous-exec .
 
-```toml
-[security]
-# Broker validation tokens (one per line in each file)
-client_tokens_file = "tokens/client.tokens"
-worker_tokens_file = "tokens/worker.tokens"
+# Run broker
+docker run -p 8080:8080 \
+  -v $(pwd)/config.docker.toml:/app/config.toml:ro \
+  -v $(pwd)/docker-tokens:/app/tokens:ro \
+  rendez-vous-exec --config /app/config.toml broker
 
-[client]
-# Client authentication token
-token_file = "tokens/my-client.token"
+# Run worker (different terminal)
+docker run \
+  -v $(pwd)/config.docker.toml:/app/config.toml:ro \
+  -v $(pwd)/docker-tokens:/app/tokens:ro \
+  rendez-vous-exec --config /app/config.toml worker --job-category demo
 
-[worker]
-# Worker authentication token  
-token_file = "tokens/my-worker.token"
-
-# Optional: Restrict commands workers can run
-[exec]
-allowed_commands = ["/usr/bin/cat", "/usr/bin/echo", "/bin/sh"]
+# Run client (different terminal)
+echo "Hello Docker!" | docker run -i \
+  -v $(pwd)/config.docker.toml:/app/config.toml:ro \
+  -v $(pwd)/docker-tokens:/app/tokens:ro \
+  rendez-vous-exec --config /app/config.toml client --job-category demo --stdin -- cat
 ```
 
-**Security Notes:**
-- Token files must have 0600 permissions (owner read/write only)
-- Tokens must be at least 32 characters long
-- Client and worker tokens are separate from broker validation tokens
-- Empty `allowed_commands` allows all commands (insecure)
+**Output:** `Hello Docker!`
 
 ## Testing
 
@@ -129,4 +204,4 @@ cargo test
 
 ## License
 
-MIT License - see [LICENSE](LICENSE) file for details.
+MIT License - see [LICENSE](LICENSE) file for details. The MIT standard last paragraph in uppercase letters is important.

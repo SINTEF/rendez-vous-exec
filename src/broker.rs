@@ -453,6 +453,28 @@ async fn handle_websocket_connection(
 
     // Clean up
     info!("Cleaning up connection {}", connection_id);
+
+    // If this connection has a peer, close the peer's connection too
+    if let Some(peer_id) = state
+        .connections
+        .get(&connection_id)
+        .and_then(|info| info.peer_id)
+    {
+        info!(
+            "Closing peer connection {} due to disconnection of {}",
+            peer_id, connection_id
+        );
+
+        // Send a close frame to the peer before removing the connection
+        if let Some(peer_info) = state.connections.get(&peer_id) {
+            let _ = peer_info.sender.send(WsMessage::Close(None));
+        }
+
+        // Remove the peer's connection from state
+        state.connections.remove(&peer_id);
+        state.remove_waiting_connection(peer_id);
+    }
+
     state.remove_waiting_connection(connection_id);
     state.connections.remove(&connection_id);
 }

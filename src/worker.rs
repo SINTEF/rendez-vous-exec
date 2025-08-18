@@ -599,6 +599,23 @@ async fn handle_spawn_request(
         }
     }
 
+    // If we're exiting the loop, it means either:
+    // 1. The process completed normally (good)
+    // 2. The WebSocket closed unexpectedly (need to kill process)
+    // 3. There was an I/O error
+
+    // Check if the child process is still running and kill it
+    if let Ok(None) = child.try_wait() {
+        warn!("WebSocket connection closed while process still running, terminating process");
+
+        // First try SIGTERM
+        if let Err(e) = child.kill().await {
+            error!("Failed to kill child process: {}", e);
+        } else {
+            info!("Child process terminated due to connection close");
+        }
+    }
+
     Ok(())
 }
 

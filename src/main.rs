@@ -2,6 +2,7 @@ mod broker;
 mod client;
 mod config;
 mod protocol;
+mod utils;
 mod worker;
 
 use clap::{Parser, Subcommand};

@@ -2,6 +2,7 @@ use crate::protocol::{
     ControlMessage, DataMessage, ErrorMessage, ExitMessage, HelloMessage, Message, Role,
     SpawnMessage,
 };
+use crate::utils::generate_websocket_key;
 use anyhow::{bail, Context, Result};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
@@ -197,7 +198,7 @@ async fn connect_and_handle(
         .uri(url.to_string())
         .header("Authorization", format!("Bearer {}", config.token))
         .header("Host", format!("{}:{}", host, port))
-        .header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+        .header("Sec-WebSocket-Key", generate_websocket_key())
         .header("Sec-WebSocket-Version", "13")
         .header("Connection", "Upgrade")
         .header("Upgrade", "websocket")
